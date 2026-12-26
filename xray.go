@@ -457,6 +457,7 @@ type InboundView struct {
 	Relays   []Relay      `json:"relays"`
 	Single   string       `json:"singleLink,omitempty"` // single-user shadowsocks
 	Tunnels  []TunnelLink `json:"tunnels"`
+	DD       *ddView      `json:"dd,omitempty"` // direct download (directdl.go)
 }
 
 func inboundID(ib *OMap, i int) string {

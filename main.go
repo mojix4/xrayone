@@ -13,7 +13,7 @@ import (
 	"golang.org/x/term"
 )
 
-var version = "1.1.0"
+var version = "1.1.1"
 
 func main() {
 	dir := os.Getenv("XRAY_ONE_DIR")
@@ -119,6 +119,8 @@ func serve(dir string) {
 	go app.smNodeLoop()
 	go xrayCheckLoop()
 	app.graceLater()
+	app.ddAdopt() // before any config write closes hand-opened inbounds again
+	go app.ddLoop()
 	go app.tunnelsOnStart()
 	speeds.open(dir)
 	go app.traffic.loop()

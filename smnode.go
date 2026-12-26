@@ -301,7 +301,7 @@ func (a *App) smNodeView() ([]NodeInbound, []NodeClient) {
 		}
 		n, s := streamInfo(ib)
 		ibs = append(ibs, NodeInbound{ID: id, Tag: asStr(ib.Get("tag")), Protocol: asStr(ib.Get("protocol")),
-			Port: asStr(ib.Get("port")), Network: n, Security: s, Tunneled: len(a.relaysForV(id, false)) > 0})
+			Port: asStr(ib.Get("port")), Network: n, Security: s, Tunneled: len(a.relaysFor(id)) > 0})
 	}
 	for _, m := range a.store.All() {
 		if !validNodeEmail(m.Email) {

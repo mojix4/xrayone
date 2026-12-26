@@ -548,6 +548,37 @@ function exitRow(ib, idx) {
   const bad = cur.startsWith("ips:") && (o.missing || o.on === false || o.state !== "active");
   return `<div class="relays exitrow"><span class="muted">${t("exitT")} ${qm("exitQ")}:</span><select class="exitsel" data-exit="${idx}">${exitOpts(cur)}</select>${bad ? `<span class="pill bad" title="${esc(t("exKill"))}">${t("exBlocked")}</span>` : ""}</div>`;
 }
+function ddRow(ib, idx) {
+  const d = ib.dd; if (!d || ib.system) return "";
+  const lab = { offline: t("stOffline"), old: t("ddOld"), wait: t("ddWait"), bad: t("ddBad") };
+  const reach = d.on ? (d.reach || []).map((r) => {
+    const cls = r.state === "ok" ? "ok" : r.state === "bad" ? "bad" : "tun";
+    const txt = r.state === "ok" ? `✓ ${r.name}${r.ms ? " · " + r.ms + " ms" : ""}` : r.state === "bad" ? `✗ ${r.name}` : `${r.name} · ${lab[r.state] || r.state}`;
+    return `<span class="chip ${cls}" dir="auto" title="${esc(r.err || lab[r.state] || "")}">${esc(txt)}</span>`;
+  }).join("") + ((d.reach || []).length ? qm("ddReachQ") : "") : "";
+  return `<div class="relays ddrow"><span class="muted">⬇ ${t("ddT")} ${qm("ddQ")}:</span>
+    <label class="inrow"><input type="checkbox" data-dd="${idx}" ${d.on ? "checked" : ""}> <span class="mono" dir="ltr">${d.on ? esc((d.effAddr || "?") + ":" + d.effPort) : ""}</span>${d.on ? "" : `<span class="muted small">${t("ddOff")}</span>`}</label>
+    <button class="btn small" data-act="ddEdit" data-i="${idx}" title="${esc(t("ddEditT"))}">✎</button>${reach}
+    ${d.on && d.security !== "reality" ? `<span class="muted small">${t("ddRealityHint")}</span>` : ""}</div>`;
+}
+async function setDD(ib, on, addr, port) {
+  const r = await api("POST", "api/inbounds/directdl", { id: ib.id, on, addr, port });
+  toast(on && r && r.ufw === false ? t("ddNoUfw") : t("saved"));
+}
+function openDDEdit(ib) {
+  const d = ib.dd || {};
+  openModal(`<h3>${t("ddEditT")} · <span class="mono">${esc(ib.tag || ib.id)}</span></h3>
+  <form class="form" id="ddForm">
+    <label>${t("ddAddr")}<input name="addr" dir="ltr" value="${esc(d.addr || "")}" placeholder="${esc(d.effAddr && !d.addr ? d.effAddr : "")}"></label><p class="muted small">${t("ddAddrHint")}</p>
+    <label>${t("ddPort")}<input name="port" inputmode="numeric" dir="ltr" value="${d.port || ""}" placeholder="${esc(String(ib.port || ""))}"></label><p class="muted small">${t("ddPortHint")}</p>
+  </form><p id="ddErr" class="err"></p>
+  <div class="actions"><button class="btn primary" id="ddGo">${t("save")}</button><button class="btn" data-close>${t("cancel")}</button></div>`);
+  $("#ddGo").onclick = async () => {
+    const f = $("#ddForm");
+    try { await setDD(ib, !!d.on, f.addr.value.trim(), f.port.value.trim()); closeModal(); refreshInbounds(); }
+    catch (err) { $("#ddErr").textContent = err.message; }
+  };
+}
 async function setExit(tag, exit) { await api("POST", "api/exit", { tag, exit }); }
 
 function renderInbounds() {
@@ -570,6 +601,7 @@ function renderInbounds() {
         </div>
       </div>
       ${exitRow(ib, idx)}
+      ${ddRow(ib, idx)}
       ${(ib.relays || []).some((r) => !r.tunnel) ? `<div class="relays"><span class="muted">${t("relay")}:</span>${ib.relays.map((r, ri) => r.tunnel ? "" :
         `<span class="chip">${esc((r.name ? r.name + " · " : "") + r.address + (r.port ? ":" + r.port : ""))}<button title="${t("del")}" data-act="delRelay" data-i="${idx}" data-r="${ri}">×</button></span>`).join("")}</div>` : ""}
       ${ib.tunnels && ib.tunnels.length ? `<div class="relays"><span class="muted">${t("tunnels")}:</span>${ib.tunnels.map((x) => {
@@ -652,6 +684,13 @@ $("#inboundList").addEventListener("change", guard(async (e) => {
   const ib = state.inbounds[+s.dataset.exit]; s.disabled = true;
   try { await setExit(ib.tag, s.value); toast(t("saved")); } finally { s.disabled = false; refreshInbounds(); }
 }));
+$("#inboundList").addEventListener("change", guard(async (e) => {
+  const c = e.target.closest("input[data-dd]"); if (!c) return;
+  const ib = state.inbounds[+c.dataset.dd], d = ib.dd || {};
+  if (c.checked && !confirm(t("ddConfirmOn"))) { c.checked = false; return; }
+  c.disabled = true;
+  try { await setDD(ib, c.checked, d.addr || "", d.port || ""); } finally { c.disabled = false; refreshInbounds(); }
+}));
 $("#inboundList").addEventListener("change", (e) => {
   const id = e.target.dataset.sel; if (id === undefined) return;
   e.target.checked ? state.sel.add(id) : state.sel.delete(id); renderSubBar();
@@ -670,6 +709,7 @@ $("#inboundList").addEventListener("click", guard(async (e) => {
   else if (b.dataset.act === "client") openClient(ib, ib.clients[+b.dataset.c]);
   else if (b.dataset.act === "relay") openRelay([ib.id]);
   else if (b.dataset.act === "tunnel") openTunnelPick(ib);
+  else if (b.dataset.act === "ddEdit") openDDEdit(ib);
   else if (b.dataset.act === "delRelay") {
     const r = ib.relays[+b.dataset.r];
     if (!confirm(t("confirmDelRelay"))) return;
@@ -1109,8 +1149,7 @@ $("#userList").addEventListener("click", guard(async (e) => {
     if (!confirm(t("confirmDelUser"))) return;
     await api("DELETE", "api/users?email=" + encodeURIComponent(u.email)); toast(t("done")); loadUsers(); refreshInbounds();
   } else if (b.dataset.u === "qr") {
-    const v6 = state.status?.settings?.subV6 === "true" ? subURL(u) + "?v6=1" : "";
-    openModal(`<h3 class="mono">${esc(u.email)}</h3>${copyRow(subURL(u))}<img class="qr" alt="QR" src="api/qr?text=${encodeURIComponent(subURL(u))}">${subAltURLs(u).map((x) => copyRow(x)).join("")}${v6 ? `<p class="muted small">${esc(t("subV6Row"))}</p>${copyRow(v6)}<img class="qr" alt="QR IPv6" src="api/qr?text=${encodeURIComponent(v6)}">` : ""}<div id="wgBox"></div><div class="actions"><button class="btn" data-close>${t("cancel")}</button></div>`);
+    openModal(`<h3 class="mono">${esc(u.email)}</h3>${copyRow(subURL(u))}<img class="qr" alt="QR" src="api/qr?text=${encodeURIComponent(subURL(u))}">${subAltURLs(u).map((x) => copyRow(x)).join("")}<div id="wgBox"></div><div class="actions"><button class="btn" data-close>${t("cancel")}</button></div>`);
     wgFill($("#wgBox"), u.subToken);
   } else openUser(u);
 }));
@@ -1307,7 +1346,6 @@ async function loadSettings() {
   f.publicHost.value = s.publicHost || ""; f.subBase.value = s.subBase || "";
   f.subExtra.value = (s.subExtra || "").split(",").filter(Boolean).join("\n"); f.subListen.value = s.subListen || "";
   $("#subCFOnly").checked = s.subCFOnly === "true";
-  $("#subV6").checked = s.subV6 === "true";
   $("#subTheme").innerHTML = XO_PALS.map(([k]) => `<option value="${k === "classic" ? "" : k}">${esc(t("thP_" + k))}</option>`).join("");
   $("#subTheme").value = s.subTheme || "";
   const auto = (s.subAuto || "").split(",").filter(Boolean);
@@ -1325,7 +1363,6 @@ $("#settingsForm").addEventListener("submit", guard(async (e) => {
   e.preventDefault();
   const d = Object.fromEntries(new FormData(e.target));
   d.subCFOnly = $("#subCFOnly").checked;
-  d.subV6 = $("#subV6").checked;
   await api("POST", "api/settings", d); toast(t("saved")); await refreshStatus(); refreshInbounds();
 }));
 // ---------- SubMaster node (smnode.go) ----------
@@ -1748,7 +1785,6 @@ function renderTunnels() {
           <span dir="auto" class="pill ${runOf(s) !== s.method ? "warn" : "gray"}">${esc(mName(runOf(s)))}${runOf(s) !== s.method ? " · " + esc(t("mPickedShort").replace("{m}", mName(s.method))) : ""}</span>
           <span dir="auto" class="pill ${s.online ? "" : "warn"}">${s.online ? t("tnOnline") : t("tnOffline")} · ${esc(seen)}</span>
           ${s.publicIP || s.host ? `<span dir="auto" class="pill gray mono">${esc(s.publicIP || s.host)}</span>` : ""}
-          ${s.publicIP6 && state.status?.settings?.subV6 === "true" ? `<span dir="auto" class="pill gray mono" title="IPv6">${esc(s.publicIP6)}</span>` : ""}
           ${s.agentVer ? `<span dir="auto" class="pill gray">v${esc(s.agentVer)}</span>` : ""}
           ${s.cc ? `<span dir="auto" class="pill ${s.cc === "bbr" ? "gray" : "warn"}" title="${esc(t("tnCCHint"))}">TCP: ${esc(s.cc)}</span>` : ""}
           <span dir="auto" class="pill gray">${s.inbounds.length} ${t("ibCount")}</span></div>

@@ -166,6 +166,21 @@ func (p streamParams) query(q url.Values) {
 	set("seed", p.seed)
 }
 
+// ddQuery adds the download leg of a -DirectDL link (directdl.go).
+func ddQuery(q url.Values, sp streamParams, r Relay, ib *OMap) {
+	if r.DD == nil {
+		return
+	}
+	port := r.DD.Port
+	if port == 0 {
+		port, _ = strconv.Atoi(linkPort(ib))
+	}
+	// the Host header the inbound itself names (the one a relay link adds is
+	// for the relay)
+	sp.host = pathStr(asMap(ib.Get("streamSettings")), "xhttpSettings", "host")
+	q.Set("extra", ddExtra(sp, r.DD, port))
+}
+
 func linkPort(ib *OMap) string {
 	p := asStr(ib.Get("port"))
 	return strings.SplitN(strings.SplitN(p, ",", 2)[0], "-", 2)[0]
@@ -179,8 +194,16 @@ func ClientLink(ib *OMap, c *OMap, host string) string {
 // ClientLinks returns the direct link followed by one link per relay.
 func ClientLinks(ib *OMap, c *OMap, host string, relays []Relay) (string, []string) {
 	var rl []string
+	dd := ddStreamOK(ib)
 	for _, r := range relays {
+		d := r.DD
+		r.DD = nil
 		rl = append(rl, clientLinkAt(ib, c, host, r))
+		if d != nil && dd {
+			// the same relay for upload, the download straight from this server
+			r.DD, r.Name = d, orDefault(r.Name, "relay")+"-DirectDL"
+			rl = append(rl, clientLinkAt(ib, c, host, r))
+		}
 	}
 	return clientLinkAt(ib, c, host, Relay{}), rl
 }
@@ -250,10 +273,12 @@ func clientLinkAt(ib *OMap, c *OMap, host string, r Relay) string {
 			q.Set("flow", f)
 		}
 		sp.query(q)
+		ddQuery(q, sp, r, ib)
 		return "vless://" + asStr(c.Get("id")) + "@" + hp + "?" + q.Encode() + "#" + name
 	case "trojan":
 		q := url.Values{}
 		sp.query(q)
+		ddQuery(q, sp, r, ib)
 		return "trojan://" + url.PathEscape(asStr(c.Get("password"))) + "@" + hp + "?" + q.Encode() + "#" + name
 	case "vmess":
 		tls := ""

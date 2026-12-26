@@ -45,7 +45,6 @@ type PanelConfig struct {
 	PassHash   string `json:"passHash"`
 	PublicHost string `json:"publicHost"`
 	SubBase    string `json:"subBase"`
-	SubV6      bool   `json:"subV6,omitempty"` // a second subscription (?v6=1) whose tunneled links use the middle servers' IPv6
 	Domain     string `json:"domain"`
 	CertFile   string `json:"certFile"`
 	KeyFile    string `json:"keyFile"`
@@ -78,6 +77,9 @@ type Store struct {
 	// TunnelListen: the listen address a tunneled inbound had before it was
 	// closed to the outside (127.0.0.1); put back when its tunnel goes.
 	TunnelListen map[string]string `json:"tunnelListen,omitempty"`
+	// DirectDL: direct download per inbound id (directdl.go)
+	DirectDL  map[string]*DDConf `json:"directDL,omitempty"`
+	DDAdopted bool               `json:"ddAdopted,omitempty"`
 	// anti-sanction entry (sni.go)
 	Sni SniSettings `json:"sni,omitempty"`
 	// WARP exit for chosen sites (warp.go)
@@ -94,10 +96,11 @@ type Store struct {
 }
 
 type Relay struct {
-	Address string `json:"address"`
-	Port    int    `json:"port,omitempty"` // 0 = same as inbound
-	Name    string `json:"name,omitempty"`
-	Tunnel  string `json:"tunnel,omitempty"` // set when the address comes from a tunnel server
+	Address string    `json:"address"`
+	Port    int       `json:"port,omitempty"` // 0 = same as inbound
+	Name    string    `json:"name,omitempty"`
+	Tunnel  string    `json:"tunnel,omitempty"` // set when the address comes from a tunnel server
+	DD      *ddTarget `json:"-"`                // direct download: a -DirectDL link is added beside this one (directdl.go)
 }
 
 func (s *Store) RelaysOf(tag string) []Relay {
