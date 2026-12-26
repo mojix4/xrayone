@@ -1,67 +1,87 @@
-# SixRay
+# XRay One
+
+A light web panel that sits beside a headless Xray core: inbounds, clients, subscriptions and middle-server tunnels, with Xray's own `config.json` as the only source of truth.
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/sahand363/sixray/main/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/sahand363/xrayone/main/install.sh)
 ```
 
-Run it as root on the **Iran (main) server**. It asks nothing, installs the panel and **SixRay's own Xray core**, prints the panel address and login, and opens the SSH menu (`sixray` any time later).
+Run it as root. It installs the panel on a free random port with a secret path and a random password, prints the panel address and login, offers to install Xray if it is missing, then opens the SSH menu.
 
-## What's new in v0.3.0
+![XRay One panel](docs/panel.png)
 
-- **SubMaster node:** Dashboard → SubMaster: paste the pairing code from SubMaster (Nodes → Add) and tick the inbounds SubMaster may use. SubMaster can then make, renew, pause and delete only clients named `sm-…` on those inbounds (with their country links); nothing else in SixRay is visible to it or changed. Limits and expiry are enforced by SixRay as for any client. SixRay connects out to SubMaster, so SubMaster can be on this same server or another one (no port to share, no service touched). The changes of one poll are written to SixRay's Xray in one go.
-- Includes v0.2.3 (new look) below.
+## Features
 
-## What's new in v0.2.3
+- **Works beside Xray.** Finds the running Xray, its version, service and real config file. Inbounds made by hand or by other tools show up as they are; key order and unknown fields are kept.
+- **Changes apply live.** Adding, editing or removing an inbound or client goes through the Xray API without a restart, so other users stay connected. Other changes are checked with `xray run -test`, backed up, and rolled back if Xray does not come up.
+- **Inbounds:** quick setup presets (VLESS REALITY / TLS / Encryption, Hysteria2, Shadowsocks 2022, SOCKS, HTTP, WireGuard) or a full add/edit form, free-port check, certificates already on the server, folders.
+- **Hysteria2** with optional Salamander obfs: hides the QUIC fingerprint; the password goes into share links and subscriptions.
+- **Clients:** one name across many inbounds, expiry, traffic limit, start counting at first connection, monthly reset, daily usage chart, rename that keeps the subscription link.
+- **Subscriptions:** `/sub/<token>` for apps and a subscription page for browsers (usage, configs, QR codes, 15 languages). Optional extra addresses and a mirror on a middle server.
+- **Middle-server tunnels:** user → middle server → this server. 11 methods (WS, XHTTP, REALITY, Direct, WireGuard, mKCP, Hysteria 2, GRE, FRP, Backhaul, SSH) that rotate when one gets blocked, plus a reverse path, data probe and speed test on every method.
+- **Unblocker:** DNS + SNI proxy for chosen sites, only for activated client IPs.
+- **WARP** for chosen sites or inbounds, **BBR** switch, **Xray install and update** from the panel.
+- **SubMaster node:** pair with [SubMaster](https://github.com/sahand363/submaster) (Settings → SubMaster node) and it can add `sm-` clients on the inbounds you tick, nothing else. This panel connects out, so no port is opened.
+- **Backup / move server**, panel rescue, redacted debug file.
+- Live traffic, CPU and RAM charts; themes (Classic, X1, X1 Violet, X1 Mint; light, dark, black); UI in 15 languages.
 
-- **New look, same as XRay One:** XRay One's themes (Classic, X1 gold, X1 Violet, X1 Mint; Auto / Light / Dark / Black; high contrast) with the ◐ button, Vazirmatn font, globe language picker (English / فارسی, RTL), mobile bottom menu. Menu in XRay One's order: Dashboard · Inbounds · Clients · Nodes. Theme and language are kept in the browser.
-- **Dashboard:** Xray status/version, SixRay version, clients (inbounds, online), total traffic; nodes, WARP and countries at a glance; server status: CPU / RAM / swap / disk gauges with a live CPU-RAM chart, uptime, load, TCP/UDP connections, IPv4/IPv6, OS; live network speed chart and totals; daily server traffic (7 days / month, kept 62 days in `/etc/sixray/traffic-daily.json`). Read from `/proc`, no new dependencies. Everything else works as before.
+## Requirements
 
-## What's new in v0.2.2
+- Linux, x86_64 or arm64, with systemd and root access.
+- Xray-core. The installer and the SSH menu install the official release if it is missing.
+- For TLS inbounds and the WS/XHTTP tunnel: a domain pointing at the server. The SSH menu gets a Let's Encrypt certificate (renewed automatically) or reuses one already on the server.
+- Some features need a newer Xray: Hysteria2 inbounds (and their obfs) and the Hysteria 2 tunnel 26.3.27+; the mKCP, Direct and GRE tunnels 26.6.1+. The panel tells you when an update is needed.
 
-- **Countries now work on IPv6-only nodes.** warp-plus is gone: its own WARP tunnel failed on real IPv6-only nodes (`connection test failed`, so every country showed `connection refused`). Each ticked country now runs **Psiphon itself** (psiphon-tunnel-core, built into the `sixray` binary, nothing extra to download) as `sixray-psiphon@XX.service`, with its own data dir and free local SOCKS/HTTP ports. Psiphon reaches its servers through a local SOCKS inbound of the node's Xray that goes into the node's **working WARP**. Links (`🇩🇪 DE - <inbound>`), traffic counting and the UDP 443 block are unchanged.
-- **Clearer country status:** "Psiphon connecting…" with how long, the last Psiphon message, "no Psiphon server in XX right now", or "WARP on this node is down", instead of a raw `connection refused`.
-- **Update:** the panel updates an older node agent by itself when the node has countries (or press **Update agent**). The new agent stops and removes the old `sixray-cfon@XX` units, the warp-plus binary and its data.
+## Middle server (tunnel) quick start
 
-## What's new in v0.2.1
+1. On the main server's panel, open **Tunnel** → **New middle server**. Give it a name and pick a starting method (any one works; WS is the default).
+2. Copy the install command it shows and run it as root on the middle server. It is valid for 24 hours and void once the server connects. With the middle server's SSH address and password you can use **Deploy over SSH** instead.
+3. When the card turns **Connected**, open **Inbounds** → **⇄ Tunnel** on an inbound and tick the middle servers it should use. Each one gets its own link, and users connect to the middle server.
 
-- **SSL: port 80 is freed from any program.** Let's Encrypt (menu SSL option 1 and automatic renewals) finds who holds TCP 80 (IPv4 + IPv6) and maps it to its systemd service or docker container, including other Xray installs such as XRay One (`xray-one-agent.service`, which holds 80 and 443), `xray.service`, nginx, panels and docker. It stops it, gets the certificate (HTTP-01), and **always starts it again** (also on error or Ctrl-C) and checks it is active: downtime is a few seconds. Every step is printed. SSH is never stopped; SixRay's own panel just releases its port for the check. nginx that serves the domain still uses webroot (no downtime). A program that is not a service/container: TLS-ALPN-01 on 443 instead (443 freed the same way). Files and configs of other installs are never changed. Renewal retries after 6 h on failure.
+If the running method gets blocked, the middle server moves to the next method in its pool by itself. On the middle server, `xray-one` opens its own menu: connect or switch main server, ports, restart, logs, subscription mirror, debug file, uninstall.
 
-## What's new in v0.2.0
+## SSH menu
 
-- **Exit per inbound:** each inbound that leaves through a node chooses *IPv6 direct + IPv4 via WARP* (default; every older inbound stays like this) or *IPv6 only* (IPv4-only sites are blocked). Same node link port, no new port.
-- **Countries (Psiphon):** in a node's card tick countries (31: AT AU BE BG CA CH CZ DE DK EE ES FI FR GB HR HU IE IN IT JP LV NL NO PL PT RO RS SE SG SK US). Each runs its own Psiphon client on the node (built into `sixray`, reaching Psiphon through the node's WARP; warp-plus until v0.2.1), and every WARP inbound of that node gets extra links named `🇩🇪 DE - <inbound name>` (per-client and all-configs subscriptions). Status, exit IP, country seen and a Test per country are in the card. Psiphon is slower than plain WARP; QUIC (UDP 443) is blocked on these paths. Traffic of the country links counts to the client. Unticking stops the country and removes its links.
-- **Routing fix (node):** v0.1.x sent every *domain* through WARP. Now a site with an IPv6 address really goes out directly over the node's IPv6 and only IPv4-only sites use WARP, so for many sites the exit IP becomes the node's IPv6 instead of a WARP IPv4. Needs agent 0.2.0: press **Update agent** on each node (the panel also updates an older agent by itself when you use IPv6-only or countries on it).
-- **SSL like XRay One:** Let's Encrypt (menu and automatic renewals) asks nothing: it shows who uses port 80; uses the nginx webroot when nginx serves the domain; otherwise stops that service for about a minute and always starts it again (never xray, x-ui/other panels, docker, ssh or SixRay; changed in v0.2.1); if it cannot, it uses TLS-ALPN-01 on port 443 when free. Port 80/443 is opened in ufw/firewalld/iptables for the check and closed again. Never self-signed.
+Run `xray-one` on the server any time:
 
-**Own Xray, coexists with other Xray installs.** SixRay runs its own independent Xray on the Iran server: binary `/usr/local/share/sixray/xray` (+ `geoip.dat`/`geosite.dat`), config `/etc/sixray/xray/config.json`, unit `sixray-xray.service`, service user `sixray-xray`. It never reads, replaces, stops or restarts `/usr/local/bin/xray`, `/usr/local/etc/xray/config.json`, `xray.service` or any other Xray process, so it runs next to XRay One, Muse99, x-ui or any other Xray on the same server (ports in use by any other process are never picked). The core is downloaded by SixRay itself from the XTLS GitHub releases with a SHA256 check (no XTLS install script). If GitHub is blocked, use a mirror or a local zip: `SIXRAY_XRAY_URL=<zip url or path> bash install.sh`, or later `sixray install-xray --url <zip url or path>`. If the download fails and another Xray is already on the server, SixRay copies that binary into its own folder (the original is not changed). "Update Xray core" in the menu and panel updates only SixRay's own Xray; uninstall removes only SixRay's own files, unit and user.
+| | |
+|---|---|
+| 1 | Username / password |
+| 2 | Panel port |
+| 3 | Secret path |
+| 4 | SSL certificate (Let's Encrypt, reuse an existing one, or off) |
+| 5 | Access & link address |
+| 6 | Install / update Xray |
+| 7 | Restart panel |
+| 8 | Logs |
+| 9 | Update XRay One |
+| 10 | Uninstall XRay One |
+| 11 | Backup / restore (moving to a new server) |
+| 12 | Panel rescue (domain / SSL / Cloudflare broken) |
+| 13 | Debug file (no keys or UUIDs, to share) |
 
+The same from the command line: `xray-one update | install-xray | backup [FILE] | restore FILE | rescue | debug [FILE] | detect | version | uninstall`.
 
-**English.** SixRay is a small standalone panel for this path:
-`client → Iran server (IPv4 + IPv6) → IPv6 → foreign node with only IPv6 → IPv6 sites directly, IPv4-only sites via Cloudflare WARP (or per inbound: IPv6 only; or a chosen country via Psiphon) → internet`.
-The Iran server talks to each node over IPv6 only (VLESS Reality, optional XHTTP). It installs nodes itself over SSH (it uploads `sixray` and `xray`, the node needs no GitHub), or with a one-line join command that downloads from the Iran panel over IPv6.
-On the node, Xray's built-in WireGuard outbound reaches WARP over IPv6 and DNS uses IPv6 resolvers.
-**IPv6-only test mode:** to test on a server that also has IPv4, turn it on when you add the node, in the node card, or with `sixray node ipv4-block on|off`. It blocks new outgoing IPv4 on the node (loopback and your existing IPv4 SSH session keep working), stays on after reboot, and turns off completely. The node uses IPv6 only for everything whether or not this mode is on.
+## Update and uninstall
 
-**فارسی.** SixRay یک پنل سبک و مستقل برای این مسیر است:
-`کاربر ← سرور ایران (IPv4 و IPv6) ← IPv6 ← سرور خارج که فقط IPv6 دارد ← سایت‌های IPv6 مستقیم و سایت‌های فقط-IPv4 از طریق WARP (یا برای هر اینباند: فقط IPv6، یا کشور دلخواه با سایفون) ← اینترنت`.
-SixRay روی سرور ایران Xray مستقل خودش را اجرا می‌کند (`/usr/local/share/sixray/xray`، کانفیگ `/etc/sixray/xray/config.json`، سرویس `sixray-xray.service`) و به `xray.service` یا هر Xray دیگری (XRay One، Muse99، x-ui و…) دست نمی‌زند، پس کنار آن‌ها کار می‌کند. هسته را خودش از ریلیزهای XTLS با بررسی SHA256 دانلود می‌کند؛ اگر GitHub در دسترس نبود: `sixray install-xray --url <آدرس یا مسیر zip>`.
-ارتباط ایران با نود فقط روی IPv6 است (VLESS Reality و در صورت نیاز XHTTP). نصب نود یا با SSH انجام می‌شود (سرور ایران خودش `sixray` و `xray` را آپلود می‌کند و نود به GitHub نیاز ندارد) یا با یک دستور یک‌خطی که فایل‌ها را روی IPv6 از خود پنل ایران دانلود می‌کند.
-**حالت تست فقط-IPv6:** برای تست روی سروری که IPv4 هم دارد، این حالت را هنگام افزودن نود، در کارت نود یا با `sixray node ipv4-block on|off` روشن کنید. اتصال‌های جدید IPv4 خروجی روی نود بسته می‌شوند (SSH فعلی شما روی IPv4 قطع نمی‌شود)، بعد از ریبوت می‌ماند و کامل خاموش می‌شود.
+- **Update:** `xray-one update` (or menu 9). It downloads the latest release and checks it against `SHA256SUMS`. Middle servers update when you run their install command again.
+- **Uninstall the panel:** `xray-one uninstall` (or menu 10). Xray and its config stay as they are.
+- **Uninstall a middle server:** `xray-one uninstall -y` on that server.
 
-**تغییرات v0.2.3**
-- **ظاهر جدید مثل XRay One:** همان تم‌های XRay One (کلاسیک، X1 طلایی، X1 بنفش، X1 نعنایی؛ خودکار / روشن / تاریک / مشکی؛ کنتراست بالا) با دکمه ◐، فونت وزیرمتن، انتخاب زبان (English / فارسی، راست‌به‌چپ) و منوی پایین در موبایل. ترتیب منو مثل XRay One: داشبورد · اینباندها · کاربران · نودها. تم و زبان در همان مرورگر می‌ماند.
-- **داشبورد:** وضعیت و نسخه Xray، نسخه SixRay، کاربران (اینباندها، آنلاین)، ترافیک کل؛ خلاصه نودها، WARP و کشورها؛ وضعیت سرور: CPU / RAM / Swap / دیسک با نمودار زنده، آپتایم، لود، اتصال‌های TCP/UDP، IPv4/IPv6 و سیستم‌عامل؛ نمودار سرعت لحظه‌ای شبکه؛ مصرف روزانه سرور (۷ روز / ماه، ۶۲ روز در `/etc/sixray/traffic-daily.json`). همه از `/proc`، بدون وابستگی جدید. بقیه امکانات مثل قبل است.
+## Building
 
-**تغییرات v0.2.2**
-- **کشورها روی نود فقط-IPv6 کار می‌کنند.** warp-plus حذف شد؛ تونل WARP خودش روی نود واقعی فقط-IPv6 وصل نمی‌شد (`connection test failed` و برای همه کشورها `connection refused`). حالا برای هر کشور **خود سایفون** (psiphon-tunnel-core، داخل همان فایل `sixray`، بدون دانلود اضافه) با سرویس `sixray-psiphon@XX.service`، پوشه داده جدا و پورت‌های آزاد SOCKS/HTTP اجرا می‌شود و از طریق یک اینباند SOCKS محلی در Xray نود به **همان WARP سالم نود** به سرورهایش وصل می‌شود. لینک‌ها (`🇩🇪 DE - نام اینباند`)، شمارش ترافیک و بستن UDP 443 مثل قبل است.
-- **وضعیت واضح‌تر کشورها:** «سایفون در حال اتصال…» با مدت زمان، آخرین پیام سایفون، «الان سرور سایفون در XX نیست» یا «WARP این نود قطع است»، به جای `connection refused`.
-- **به‌روزرسانی:** اگر نود کشور فعال داشته باشد، پنل خودش ایجنت قدیمی را به‌روز می‌کند (یا **به‌روزرسانی ایجنت** را بزنید). ایجنت جدید سرویس‌های قدیمی `sixray-cfon@XX`، فایل warp-plus و داده‌هایش را پاک می‌کند.
+```bash
+CGO_ENABLED=0 go build -o xray-one .
+```
 
-**تغییرات v0.2.1**
-- **SSL: آزاد کردن پورت 80 از هر برنامه‌ای.** گرفتن و تمدید خودکار Let's Encrypt (گزینه ۱ منوی SSL) برنامه‌ای را که پورت TCP 80 را (IPv4 و IPv6) گرفته پیدا می‌کند و سرویس systemd یا کانتینر docker آن را تشخیص می‌دهد؛ از جمله Xrayهای دیگر مثل XRay One (`xray-one-agent.service` که 80 و 443 را دارد)، `xray.service`، nginx، پنل‌ها و docker. آن را متوقف می‌کند، گواهی را با HTTP-01 می‌گیرد و **همیشه دوباره روشنش می‌کند** (حتی در صورت خطا یا Ctrl-C) و فعال بودنش را بررسی می‌کند؛ قطعی فقط چند ثانیه است و همه مراحل چاپ می‌شود. SSH هرگز متوقف نمی‌شود و پنل خود SixRay فقط پورتش را موقتاً آزاد می‌کند. اگر nginx همان دامنه را سرو کند مثل قبل از webroot استفاده می‌شود (بدون قطعی). اگر برنامه سرویس یا کانتینر نباشد، TLS-ALPN-01 روی 443 (با همین روش آزادسازی). به فایل‌ها و کانفیگ برنامه‌های دیگر دست زده نمی‌شود. اگر تمدید نشد ۶ ساعت بعد دوباره تلاش می‌شود.
+Needs Go 1.26 or newer (see `go.mod`). Releases are built by GitHub Actions for linux amd64 and arm64 when a `v*` tag is pushed. After editing `i18n/*.json`, run `python3 i18n/build.py`.
 
-**تغییرات v0.2.0**
-- **خروجی هر اینباند:** «IPv6 مستقیم + IPv4 از WARP» (پیش‌فرض؛ اینباندهای قبلی همین می‌مانند) یا «فقط IPv6» (سایت‌های فقط-IPv4 بسته). روی همان پورت لینک نود.
-- **کشورها (سایفون):** در کارت نود کشورها را تیک بزنید (۳۱ کشور). برای هر کشور یک سایفون روی نود اجرا می‌شود (داخل خود `sixray`، از طریق WARP نود؛ تا v0.2.1 با warp-plus) و برای هر اینباندِ WARP آن نود لینک اضافه با نام `🇩🇪 DE - نام اینباند` در اشتراک هر کاربر و اشتراک همه کانفیگ‌ها ساخته می‌شود. وضعیت، IP خروجی، کشور دیده‌شده و دکمه تست برای هر کشور در کارت نود است. سایفون از WARP معمولی کندتر است و QUIC (UDP 443) در این مسیرها بسته است. ترافیک لینک‌های کشور به حساب همان کاربر است. با برداشتن تیک، کشور خاموش و لینک‌هایش حذف می‌شود.
-- **رفع مشکل مسیریابی نود:** در v0.1.x همه دامنه‌ها از WARP خارج می‌شدند. حالا سایتی که IPv6 دارد واقعاً مستقیم از IPv6 نود خارج می‌شود و فقط سایت‌های فقط-IPv4 از WARP؛ پس برای خیلی از سایت‌ها IP خروجی به IPv6 نود تغییر می‌کند. برای این کار ایجنت باید 0.2.0 باشد: روی هر نود **به‌روزرسانی ایجنت** را بزنید (اگر فقط-IPv6 یا کشور را روی نودی فعال کنید، پنل خودش ایجنت قدیمی را به‌روز می‌کند).
-- **SSL مثل XRay One:** گرفتن و تمدید Let's Encrypt بدون سؤال: نشان می‌دهد چه برنامه‌ای پورت 80 را گرفته؛ اگر nginx همان دامنه را سرو می‌کند از webroot استفاده می‌کند؛ وگرنه آن سرویس را حدود یک دقیقه متوقف و همیشه دوباره روشن می‌کند (هرگز xray، x-ui و پنل‌های دیگر، docker، ssh یا خود SixRay را متوقف نمی‌کند؛ در v0.2.1 تغییر کرد)؛ در غیر این صورت اگر 443 آزاد باشد از TLS-ALPN-01 استفاده می‌کند. پورت در ufw/firewalld/iptables موقتاً باز و بعد بسته می‌شود. هرگز گواهی self-signed ساخته نمی‌شود.
+## فارسی (خلاصه)
+
+XRay One یک پنل وب سبک است که کنار هسته‌ی Xray کار می‌کند و `config.json` خود Xray را تنها منبع حقیقت نگه می‌دارد. برای نصب، دستور بالای همین صفحه را با کاربر root اجرا کنید؛ آدرس پنل و رمز ورود نمایش داده می‌شود و بعد منوی SSH باز می‌شود. هر وقت خواستید `xray-one` را اجرا کنید.
+
+- تغییر اینباندها و کاربرها بدون ری‌استارت Xray و به‌صورت زنده اعمال می‌شود.
+- تونل از طریق سرور میانی: در تب «تونل» سرور میانی بسازید، دستور نصب را روی سرور میانی اجرا کنید و بعد در اینباند گزینه‌ی «تونل» را بزنید.
+- Hysteria2 با رمز اختیاری Salamander برای پنهان کردن اثر انگشت QUIC؛ همه‌ی کلاینت‌ها باید همان رمز را داشته باشند.
+- نود ساب‌مستر: در تنظیمات کد جفت‌سازی ساب‌مستر را بگذارید و اینباندهای مجاز را تیک بزنید؛ ساب‌مستر فقط روی همان‌ها کلاینت‌های `sm-` می‌سازد.
+- رابط کاربری فارسی هم دارد (از دکمه‌ی زبان بالای صفحه).

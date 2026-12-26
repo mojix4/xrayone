@@ -1,26 +1,20 @@
 package main
 
-// SubMaster node (v0.3.0). With a pairing code from SubMaster, this panel
-// connects out to SubMaster (nodeproto.go, the same file as in SubMaster)
-// and lets it make clients for its own users on the inbounds the admin
-// ticks here.
+// SubMaster node (v1.1.0). With a pairing code from SubMaster, this panel
+// connects out to SubMaster (nodeproto.go) and lets it make clients for its
+// own users on the inbounds the admin ticks here.
 //
 // What SubMaster can do here, and nothing more:
 //   - see the ticked inbounds (tag, protocol, port, transport, security)
 //   - add, change, pause and delete clients whose names start with "sm-",
 //     only on the ticked inbounds; their expiry and GB limit are enforced by
-//     SixRay like any other client's
-//   - read those clients' share links (with their country links) and usage
+//     this panel like any other client's
+//   - read those clients' share links and usage
 //
-// Nothing else is touched: no other client, inbound, node, the panel login,
-// SSL, or any service. Changes go through SixRay's own Xray
-// (sixray-xray.service) exactly like a change made in the panel, and the
-// commands of one poll are applied together (one config write).
-//
-// SubMaster may run on this same server or on another one: the link is an
-// outgoing HTTP(S) request to the address in the code, so there is no port
-// to share and nothing to clash. Turning it off cuts the link at once; the
-// "sm-" clients stay and can be edited or deleted in Clients as usual.
+// Turning it off (or removing the code) cuts the link at once; the "sm-"
+// clients stay and can be edited or deleted in the Clients tab as usual.
+// Links SubMaster gets are the same ones a subscription here gives, so a
+// tunneled inbound gives its middle-server links.
 
 import (
 	"bytes"
@@ -34,7 +28,6 @@ import (
 	"log"
 	"net/http"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -61,14 +54,23 @@ var smNode = struct {
 	st     smNodeStatus
 	wake   chan struct{}
 	cancel context.CancelFunc // ends the poll in flight (settings changed)
-	// what SubMaster already has (lists are sent only when they change)
+	host   string             // public IP when no address is set, looked up once
+	// what SubMaster already has (send lists only when they change)
 	sentCode  string
 	sentShape string
-	sentAt    int64
-	usedAt    int64
+	sentAt    int64 // last full list
+	usedAt    int64 // last usage update
 	sentUse   map[string][2]int64
 	want      bool
 }{wake: make(chan struct{}, 1)}
+
+func (s *Store) smNodeCopy() SMNodeSettings {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := s.SMNode
+	c.Shared = append([]string{}, s.SMNode.Shared...)
+	return c
+}
 
 func smNodeKick() {
 	select {
@@ -83,36 +85,25 @@ func smNodeSet(f func(*smNodeStatus)) {
 	smNode.mu.Unlock()
 }
 
-func (a *App) smNodeCfg() SMNodeSettings {
-	st, err := a.store.Get()
-	if err != nil {
-		return SMNodeSettings{}
-	}
-	return st.SMNode
-}
-
 // smNodeLoop polls SubMaster while the link is on.
 func (a *App) smNodeLoop() {
 	results := []NodeResult{}
 	backoff := 5 * time.Second
 	var last *NodeCode // the code of the last good poll, to say goodbye with
 	for {
-		cfg := a.smNodeCfg()
+		cfg := a.store.smNodeCopy()
 		code, cerr := ParseNodeCode(cfg.Code)
 		if !cfg.On || cerr != nil {
-			if last != nil {
+			if last != nil { // tell SubMaster at once, so it stops sending commands
 				_, _ = a.smNodePoll(*last, results, true)
 				last = nil
 			}
 			smNodeSet(func(s *smNodeStatus) { s.Connected = false })
 			results = results[:0]
-			select {
-			case <-smNode.wake:
-			case <-time.After(time.Minute): // state.json may be changed by the SSH menu
-			}
+			<-smNode.wake
 			continue
 		}
-		if last != nil && *last != code {
+		if last != nil && *last != code { // paired with another code: leave the old one
 			_, _ = a.smNodePoll(*last, nil, true)
 			last = nil
 		}
@@ -133,35 +124,29 @@ func (a *App) smNodeLoop() {
 		c := code
 		last = &c
 		smNodeSet(func(s *smNodeStatus) { s.Connected, s.LastOK, s.LastErr = true, time.Now().Unix(), "" })
-		if len(cmds) == 0 {
-			continue
-		}
-		dirty := false
-		for _, cmd := range cmds {
-			res, changed := a.smNodeRun(cmd)
-			dirty = dirty || changed
+		for _, c := range cmds {
+			res := a.smNodeRun(c)
 			results = append(results, res)
 			smNodeSet(func(s *smNodeStatus) {
-				s.LastCmd, s.CmdAt = cmd.Op+" "+cmd.Email+map[bool]string{true: " ✓", false: " ✕ " + res.Error}[res.OK], time.Now().Unix()
+				s.LastCmd, s.CmdAt = c.Op+" "+c.Email+map[bool]string{true: " ✓", false: " ✕ " + res.Error}[res.OK], time.Now().Unix()
 			})
-		}
-		if dirty { // one Xray config write for all of this poll's changes
-			if err := a.applyIran(); err != nil {
-				log.Printf("SubMaster: apply: %v", err)
-				for i := range results {
-					if results[i].OK && results[i].Links == nil {
-						results[i].OK, results[i].Error = false, "Xray config: "+err.Error()
-					}
-				}
-			}
 		}
 	}
 }
 
 func (a *App) smNodePoll(code NodeCode, results []NodeResult, bye bool) ([]NodeCmd, error) {
-	p := NodePoll{Proto: nodeProto, Nonce: randHex(12), App: "sixray", Ver: version, Host: a.smNodeHost(),
+	p := NodePoll{Proto: nodeProto, Nonce: randHex(12), App: "xray-one", Ver: version, Host: a.smNodeHost(),
 		Results: results, Bye: bye}
 	inb, cl := a.smNodeView()
+	if inb == nil {
+		inb = []NodeInbound{}
+	}
+	if cl == nil {
+		cl = []NodeClient{}
+	}
+	// full lists when something besides usage changed, every 5 minutes, or
+	// when SubMaster asks; usage that moved at most once a minute; else
+	// nothing (the poll stays a few dozen bytes)
 	shapeOf := func() string {
 		x := make([]NodeClient, len(cl))
 		copy(x, cl)
@@ -201,7 +186,7 @@ func (a *App) smNodePoll(code NodeCode, results []NodeResult, bye bool) ([]NodeC
 	cmds, want, err := a.smNodeSend(code, p)
 	smNode.mu.Lock()
 	if err != nil {
-		smNode.sentShape = ""
+		smNode.sentShape = "" // send everything once SubMaster is back
 	} else {
 		smNode.want = want
 		if full {
@@ -215,9 +200,9 @@ func (a *App) smNodePoll(code NodeCode, results []NodeResult, bye bool) ([]NodeC
 	return cmds, err
 }
 
+// smNodeSend: one sealed, signed poll and its checked answer.
 func (a *App) smNodeSend(code NodeCode, p NodePoll) ([]NodeCmd, bool, error) {
-	b, _ := json.Marshal(p)
-	body := nodeSeal(code.Key, b)
+	body := nodeSeal(code.Key, mustJSON(p))
 	ctx, cancel := context.WithTimeout(context.Background(), (nodeHoldSecs+20)*time.Second)
 	defer cancel()
 	smNode.mu.Lock()
@@ -232,14 +217,8 @@ func (a *App) smNodeSend(code NodeCode, p NodePoll) ([]NodeCmd, bool, error) {
 	req.Header.Set(nodeHdrID, code.ID)
 	req.Header.Set(nodeHdrTs, ts)
 	req.Header.Set(nodeHdrSig, nodeSign(code.Key, ts, body))
-	// no proxy from the environment: SubMaster is reached directly (it may
-	// be this very server)
-	cl := &http.Client{Transport: &http.Transport{Proxy: nil, TLSHandshakeTimeout: 15 * time.Second}}
-	resp, err := cl.Do(req)
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		if ctx.Err() == context.Canceled {
-			return nil, false, errors.New("settings changed")
-		}
 		return nil, false, fmt.Errorf("cannot reach SubMaster: %v", err)
 	}
 	defer resp.Body.Close()
@@ -268,208 +247,262 @@ func (a *App) smNodeSend(code NodeCode, p NodePoll) ([]NodeCmd, bool, error) {
 	return r.Cmds, r.Want, nil
 }
 
-func (a *App) smNodeHost() string {
-	return orDefault(a.cfg.PublicHost, a.cfg.Domain)
+func mustJSON(v any) []byte {
+	b, _ := json.Marshal(v)
+	return b
 }
 
-// smShareable: inbounds SubMaster may be offered (every enabled inbound
-// with clients; SixRay has no system inbounds in the list).
-func smShareable(ib *Inbound) bool { return ib != nil && ib.Enabled }
+// smNodeHost: the address links are built with (as on the subscription).
+func (a *App) smNodeHost() string {
+	if h := a.store.Cfg.PublicHost; h != "" {
+		return h
+	}
+	if h := a.store.Cfg.Domain; h != "" {
+		return h
+	}
+	smNode.mu.Lock()
+	h := smNode.host
+	smNode.mu.Unlock()
+	if h == "" {
+		if h = publicIP(); h != "" {
+			smNode.mu.Lock()
+			smNode.host = h
+			smNode.mu.Unlock()
+		}
+	}
+	return h
+}
 
 // smNodeView: the shared inbounds and the sm- clients, as SubMaster sees them.
 func (a *App) smNodeView() ([]NodeInbound, []NodeClient) {
 	ibs, cls := []NodeInbound{}, []NodeClient{}
-	st, err := a.store.Get()
+	root, _, err := a.cfg.Load()
 	if err != nil {
 		return ibs, cls
 	}
-	for _, id := range st.SMNode.Shared {
-		ib := st.Inbound(id)
-		if !smShareable(ib) {
-			continue
-		}
-		ibs = append(ibs, NodeInbound{ID: ib.ID, Tag: orDefault(ib.Remark, ib.Tag), Protocol: ib.Protocol,
-			Port: strconv.Itoa(ib.Port), Network: ib.Network, Security: ib.Security, Tunneled: ib.Exit != ""})
+	shared := map[string]bool{}
+	for _, id := range a.store.smNodeCopy().Shared {
+		shared[id] = true
 	}
-	for _, c := range st.Clients {
-		if !validNodeEmail(c.Name) {
+	on := map[string][]string{}
+	for i, v := range asArr(root.Get("inbounds")) {
+		ib := asMap(v)
+		if ib == nil {
 			continue
 		}
-		ids := append([]string{}, c.Inbounds...)
+		id := inboundID(ib, i)
+		for _, cv := range clientsOf(ib) {
+			if e := asStr(asMap(cv).Get("email")); validNodeEmail(e) {
+				on[e] = append(on[e], id)
+			}
+		}
+		if !shared[id] || !a.smShareable(root, ib) {
+			continue
+		}
+		n, s := streamInfo(ib)
+		ibs = append(ibs, NodeInbound{ID: id, Tag: asStr(ib.Get("tag")), Protocol: asStr(ib.Get("protocol")),
+			Port: asStr(ib.Get("port")), Network: n, Security: s, Tunneled: len(a.relaysForV(id, false)) > 0})
+	}
+	for _, m := range a.store.All() {
+		if !validNodeEmail(m.Email) {
+			continue
+		}
+		ids := on[m.Email]
+		if m.Disabled {
+			for id := range m.Saved {
+				ids = append(ids, id)
+			}
+		}
 		sort.Strings(ids)
-		reason := c.Reason
-		if !c.Enabled && reason == "" {
-			reason = "off"
+		if ids == nil {
+			ids = []string{}
 		}
-		cls = append(cls, NodeClient{Email: c.Name, Inbounds: ids, Up: c.Up, Down: c.Down, Limit: c.Limit,
-			Expiry: c.Expiry, Disabled: !c.Active(), Reason: reason})
+		cls = append(cls, NodeClient{Email: m.Email, Inbounds: ids, Up: m.Up, Down: m.Down, Limit: m.LimitBytes,
+			Expiry: m.ExpiryUnix, Disabled: m.Disabled, Reason: m.Reason})
 	}
-	sort.Slice(cls, func(i, j int) bool { return cls[i].Email < cls[j].Email })
 	return ibs, cls
 }
 
-// smNodeRun carries out one command; changed = the Xray config needs a write.
-func (a *App) smNodeRun(c NodeCmd) (NodeResult, bool) {
+// smShareable: inbounds that can carry clients and are not XRay One's own.
+func (a *App) smShareable(root, ib *OMap) bool {
+	tag := asStr(ib.Get("tag"))
+	atag := apiTag(root)
+	return supportsClients(ib) && !isSystemTag(tag) && !(atag != "" && tag == atag)
+}
+
+// smNodeRun carries out one command, inside the limits above.
+func (a *App) smNodeRun(c NodeCmd) NodeResult {
 	res := NodeResult{ID: c.ID}
-	changed, err := a.smNodeDo(c, &res)
+	err := a.smNodeDo(c, &res)
 	if err != nil {
 		res.Error = err.Error()
 		log.Printf("SubMaster %s %s: %v", c.Op, c.Email, err)
 	} else {
 		res.OK = true
 	}
-	return res, changed
+	return res
 }
 
-func (a *App) smNodeDo(c NodeCmd, res *NodeResult) (bool, error) {
-	if !validNodeEmail(c.Email) || !clientNameRe.MatchString(c.Email) {
-		return false, errors.New("SubMaster may only use client names that start with sm- (letters, digits, . _ @ -, 32 at most)")
+func (a *App) smNodeDo(c NodeCmd, res *NodeResult) error {
+	if !validNodeEmail(c.Email) {
+		return errors.New("SubMaster may only use client names that start with sm-")
 	}
+	a.store.mu.Lock()
+	_, known := a.store.Clients[c.Email]
+	a.store.mu.Unlock()
 	switch c.Op {
 	case "ensure":
-		changed := false
-		err := a.store.Update(func(st *State) error {
-			shared := map[string]bool{}
-			for _, id := range st.SMNode.Shared {
-				shared[id] = true
+		root, _, err := a.cfg.Load()
+		if err != nil {
+			return err
+		}
+		shared := map[string]bool{}
+		for _, id := range a.store.smNodeCopy().Shared {
+			shared[id] = true
+		}
+		want := []string{}
+		seen := map[string]bool{}
+		for _, id := range c.Inbounds {
+			ib, _ := findInbound(root, id)
+			if ib == nil || !shared[id] || !a.smShareable(root, ib) {
+				return errors.New("inbound not shared with SubMaster: " + id)
 			}
-			want := []string{}
-			seen := map[string]bool{}
-			for _, id := range c.Inbounds {
-				if !shared[id] || !smShareable(st.Inbound(id)) {
-					return errors.New("inbound not shared with SubMaster: " + id)
-				}
-				if !seen[id] {
-					seen[id] = true
-					want = append(want, id)
-				}
+			if !seen[id] {
+				seen[id] = true
+				want = append(want, id)
 			}
-			var cl *Client
-			for _, x := range st.Clients {
-				if strings.EqualFold(x.Name, c.Email) {
-					cl = x
-				}
-			}
-			if cl == nil {
-				cl = &Client{ID: randHex(4), Name: c.Email, UUID: newUUID(), Password: randHex(12), SubToken: randHex(16),
-					Enabled: true, Note: "SubMaster", Created: time.Now().Unix()}
-				st.Clients = append(st.Clients, cl)
-				changed = true
-			}
-			before := cl.Active()
-			sort.Strings(want)
-			cur := append([]string{}, cl.Inbounds...)
-			sort.Strings(cur)
-			if strings.Join(cur, ",") != strings.Join(want, ",") {
-				cl.Inbounds = want
-				changed = true
-			}
+		}
+		if !known && emailInUse(root, c.Email) {
+			// made by hand on an inbound (not through the panel): adopt it
+			log.Printf("SubMaster takes over client %s", c.Email)
+		}
+		a.store.Update(c.Email, func(m *ClientMeta) {
 			if c.Limit < 0 {
 				c.Limit = 0
 			}
-			cl.Limit, cl.Expiry, cl.Enabled = c.Limit, c.Expiry, !c.Disabled
-			now := time.Now().Unix()
-			cl.Reason = ""
-			if cl.Expiry > 0 && now > cl.Expiry {
-				cl.Reason = "expired"
-			} else if cl.Limit > 0 && cl.Up+cl.Down >= cl.Limit {
-				cl.Reason = "limit"
+			m.LimitBytes, m.ExpiryUnix, m.StartDays = c.Limit, c.Expiry, 0
+			if m.Note == "" {
+				m.Note = "SubMaster"
 			}
-			if cl.Active() != before {
-				changed = true
-			}
-			return nil
 		})
-		return changed, err
+		// only touch the Xray config when the inbound list really changes
+		// (SubMaster sends ensure again when just the limits move)
+		cur := map[string]bool{}
+		for i, v := range asArr(root.Get("inbounds")) {
+			ib := asMap(v)
+			for _, cv := range clientsOf(ib) {
+				if asStr(asMap(cv).Get("email")) == c.Email {
+					cur[inboundID(ib, i)] = true
+				}
+			}
+		}
+		if mm := a.store.Meta(c.Email); mm.Disabled {
+			for id := range mm.Saved {
+				cur[id] = true
+			}
+		}
+		same := len(cur) == len(want)
+		for _, id := range want {
+			same = same && cur[id]
+		}
+		if !same {
+			if err := a.setUserInbounds(c.Email, want); err != nil {
+				if !known {
+					a.store.Forget(c.Email)
+				}
+				return err
+			}
+		}
+		m := a.store.Meta(c.Email)
+		now := time.Now().Unix()
+		over := (m.ExpiryUnix > 0 && now > m.ExpiryUnix) || (m.LimitBytes > 0 && m.Up+m.Down >= m.LimitBytes)
+		switch {
+		case c.Disabled && !m.Disabled:
+			a.disableClient(c.Email, "SubMaster")
+		case !c.Disabled && m.Disabled && !over:
+			if err := a.enableClient(c.Email); err != nil {
+				return err
+			}
+		}
+		return nil
 	case "remove":
-		changed := false
-		err := a.store.Update(func(st *State) error {
-			out := st.Clients[:0]
-			for _, x := range st.Clients {
-				if strings.EqualFold(x.Name, c.Email) {
-					changed = true
-					continue
-				}
-				out = append(out, x)
-			}
-			st.Clients = out
+		if !known {
 			return nil
-		})
-		return changed, err
+		}
+		if err := a.setUserInbounds(c.Email, nil); err != nil {
+			return err
+		}
+		a.store.Forget(c.Email)
+		a.usage.forget(c.Email)
+		return nil
 	case "links":
-		st, err := a.store.Get()
+		if !known {
+			return errors.New("no such client")
+		}
+		root, _, err := a.cfg.Load()
 		if err != nil {
-			return false, err
+			return err
 		}
-		for _, x := range st.Clients {
-			if strings.EqualFold(x.Name, c.Email) {
-				res.Links = []string{}
-				for _, l := range a.clientLinks(st, x) {
-					res.Links = append(res.Links, l.Link)
-				}
-				return false, nil
-			}
+		res.Links = a.userLinks(root, c.Email, a.smNodeHost())
+		if res.Links == nil {
+			res.Links = []string{}
 		}
-		return false, errors.New("no such client")
+		return nil
 	}
-	return false, errors.New("unknown command " + c.Op)
+	return errors.New("unknown command " + c.Op)
 }
 
 // ---------- panel ----------
 
 type smNodeInbound struct {
 	ID       string `json:"id"`
-	Name     string `json:"name"`
+	Tag      string `json:"tag"`
 	Protocol string `json:"protocol"`
-	Port     int    `json:"port"`
+	Port     string `json:"port"`
 	Network  string `json:"network"`
 	Security string `json:"security"`
-	Exit     string `json:"exit,omitempty"`
 	Shared   bool   `json:"shared"`
 }
 
 func (a *App) handleSMNodeGet(w http.ResponseWriter, r *http.Request) {
-	st, err := a.store.Get()
-	if err != nil {
-		jsonErr(w, 500, err.Error())
-		return
-	}
-	cfg := st.SMNode
+	cfg := a.store.smNodeCopy()
 	shared := map[string]bool{}
 	for _, id := range cfg.Shared {
 		shared[id] = true
 	}
 	ibs := []smNodeInbound{}
-	for _, ib := range st.Inbounds {
-		if !smShareable(ib) {
-			continue
+	if root, _, err := a.cfg.Load(); err == nil {
+		for i, v := range asArr(root.Get("inbounds")) {
+			ib := asMap(v)
+			if ib == nil || !a.smShareable(root, ib) {
+				continue
+			}
+			id := inboundID(ib, i)
+			n, s := streamInfo(ib)
+			ibs = append(ibs, smNodeInbound{ID: id, Tag: asStr(ib.Get("tag")), Protocol: asStr(ib.Get("protocol")),
+				Port: asStr(ib.Get("port")), Network: n, Security: s, Shared: shared[id]})
 		}
-		exit := ""
-		if n := st.Node(ib.Exit); n != nil {
-			exit = n.Name
-		}
-		ibs = append(ibs, smNodeInbound{ID: ib.ID, Name: orDefault(ib.Remark, ib.Tag), Protocol: ib.Protocol, Port: ib.Port,
-			Network: ib.Network, Security: ib.Security, Exit: exit, Shared: shared[ib.ID]})
 	}
 	smNode.mu.Lock()
-	sst := smNode.st
+	st := smNode.st
 	smNode.mu.Unlock()
 	target := ""
 	if c, err := ParseNodeCode(cfg.Code); err == nil {
 		target = c.URL
-		if i := strings.Index(target, "://"); i >= 0 {
+		if i := strings.Index(target, "://"); i >= 0 { // show only scheme://host:port
 			if j := strings.Index(target[i+3:], "/"); j >= 0 {
 				target = target[:i+3+j]
 			}
 		}
 	}
 	n := 0
-	for _, c := range st.Clients {
-		if validNodeEmail(c.Name) {
+	for _, m := range a.store.All() {
+		if validNodeEmail(m.Email) {
 			n++
 		}
 	}
-	writeJSON(w, map[string]any{"on": cfg.On, "paired": cfg.Code != "", "target": target, "status": sst, "inbounds": ibs, "clients": n})
+	writeJSONResp(w, 200, map[string]any{"on": cfg.On, "paired": cfg.Code != "", "target": target, "status": st,
+		"inbounds": ibs, "clients": n})
 }
 
 func (a *App) handleSMNodeSet(w http.ResponseWriter, r *http.Request) {
@@ -478,47 +511,39 @@ func (a *App) handleSMNodeSet(w http.ResponseWriter, r *http.Request) {
 		On     *bool    `json:"on"`     // nil = unchanged
 		Shared []string `json:"shared"` // nil = unchanged
 	}
-	if err := decode(r, &b); err != nil {
-		jsonErr(w, 400, err.Error())
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&b); err != nil {
+		fail(w, 400, err)
 		return
 	}
-	if b.Code != nil && strings.TrimSpace(*b.Code) != "" {
+	if b.Code != nil && *b.Code != "" {
 		if _, err := ParseNodeCode(*b.Code); err != nil {
-			jsonErr(w, 400, err.Error())
+			fail(w, 400, err)
 			return
 		}
 	}
-	err := a.store.Update(func(st *State) error {
-		s := &st.SMNode
-		if b.Code != nil {
-			s.Code = strings.TrimSpace(*b.Code)
-			if s.Code == "" {
-				s.On = false
-			} else if b.On == nil {
-				s.On = true
-			}
+	a.store.mu.Lock()
+	if b.Code != nil {
+		a.store.SMNode.Code = strings.TrimSpace(*b.Code)
+		if a.store.SMNode.Code == "" {
+			a.store.SMNode.On = false
+		} else if b.On == nil {
+			a.store.SMNode.On = true
 		}
-		if b.On != nil {
-			s.On = *b.On && s.Code != ""
-		}
-		if b.Shared != nil {
-			ids := []string{}
-			for _, id := range b.Shared {
-				if st.Inbound(id) != nil {
-					ids = append(ids, id)
-				}
-			}
-			s.Shared = ids
-		}
-		return nil
-	})
+	}
+	if b.On != nil {
+		a.store.SMNode.On = *b.On && a.store.SMNode.Code != ""
+	}
+	if b.Shared != nil {
+		a.store.SMNode.Shared = b.Shared
+	}
+	err := a.store.saveLocked()
+	a.store.mu.Unlock()
 	if err != nil {
-		jsonErr(w, 500, err.Error())
+		fail(w, 500, err)
 		return
 	}
 	smNode.mu.Lock()
 	smNode.st.LastErr = ""
-	smNode.sentShape = ""
 	if smNode.cancel != nil {
 		smNode.cancel()
 	}

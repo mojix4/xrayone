@@ -1,4 +1,4 @@
-// Theme: palette (sx_pal), mode (sx_theme: auto|light|dark|black), own accent (sx_acc), high contrast (sx_hc).
+// Theme: palette (xo_pal), mode (xo_theme: auto|light|dark|black), own accent (xo_acc), high contrast (xo_hc).
 // Loaded in <head> so the first paint already has the right colours. Kept in this browser only.
 "use strict";
 var XO_PALS = [
@@ -9,14 +9,14 @@ var xoTheme = (function () {
   function get(k, def) { try { return localStorage.getItem(k) || def; } catch (e) { return def; } }
   function put(k, v) { try { v ? localStorage.setItem(k, v) : localStorage.removeItem(k); } catch (e) {} }
   var cur = {
-    mode: get("sx_theme", "auto"),
-    pal: get("sx_pal", "classic"),
-    acc: get("sx_acc", ""),
-    hc: get("sx_hc", "") === "1"
+    mode: get("xo_theme", "auto"),
+    pal: get("xo_pal", "classic"),
+    acc: get("xo_acc", ""),
+    hc: get("xo_hc", "") === "1"
   };
   // palettes dropped in 0.28.2 (and an own accent colour) fall back to classic
-  if (!XO_PALS.some(function (p) { return p[0] === cur.pal; })) { cur.pal = "classic"; put("sx_pal", ""); }
-  if (cur.acc) { cur.acc = ""; put("sx_acc", ""); }
+  if (!XO_PALS.some(function (p) { return p[0] === cur.pal; })) { cur.pal = "classic"; put("xo_pal", ""); }
+  if (cur.acc) { cur.acc = ""; put("xo_acc", ""); }
   if (cur.mode !== "light" && cur.mode !== "dark" && cur.mode !== "black") cur.mode = "auto";
   var listeners = [];
   function dark() { return cur.mode === "dark" || cur.mode === "black" || (cur.mode === "auto" && !!(mq && mq.matches)); }
@@ -36,10 +36,10 @@ var xoTheme = (function () {
   return {
     get: function () { return { mode: cur.mode, pal: cur.pal, acc: cur.acc, hc: cur.hc }; },
     set: function (o) {
-      if (o.mode !== undefined) { cur.mode = o.mode; put("sx_theme", o.mode === "auto" ? "" : o.mode); }
-      if (o.pal !== undefined) { cur.pal = o.pal; put("sx_pal", o.pal === "classic" ? "" : o.pal); }
-      if (o.acc !== undefined) { cur.acc = o.acc; put("sx_acc", o.acc); }
-      if (o.hc !== undefined) { cur.hc = !!o.hc; put("sx_hc", o.hc ? "1" : ""); }
+      if (o.mode !== undefined) { cur.mode = o.mode; put("xo_theme", o.mode === "auto" ? "" : o.mode); }
+      if (o.pal !== undefined) { cur.pal = o.pal; put("xo_pal", o.pal === "classic" ? "" : o.pal); }
+      if (o.acc !== undefined) { cur.acc = o.acc; put("xo_acc", o.acc); }
+      if (o.hc !== undefined) { cur.hc = !!o.hc; put("xo_hc", o.hc ? "1" : ""); }
       apply();
     },
     onChange: function (f) { listeners.push(f); },
