@@ -233,6 +233,8 @@ func (a *App) Routes() http.Handler {
 	mux.HandleFunc("POST /api/sni", a.api(a.handleSniSettings))
 	mux.HandleFunc("GET /api/sni", a.api(a.handleSniGet))
 	mux.HandleFunc("GET /api/warp", a.api(a.handleWarpGet))
+	mux.HandleFunc("GET /api/smnode", a.api(a.handleSMNodeGet))
+	mux.HandleFunc("POST /api/smnode", a.api(a.handleSMNodeSet))
 	mux.HandleFunc("POST /api/warp", a.api(a.handleWarpSet))
 	mux.HandleFunc("GET /api/ipsiphon", a.api(a.handleIpsGet))
 	mux.HandleFunc("POST /api/ipsiphon/domains", a.api(a.handleIpsDomains))

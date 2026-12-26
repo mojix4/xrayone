@@ -1317,6 +1317,7 @@ async function loadSettings() {
   loadWarp().catch(() => {});
   loadIps().catch(() => {});
   loadBBR().catch(() => {});
+  loadSM().catch(() => {});
   const list = await api("GET", "api/backups");
   $("#backupList").innerHTML = list.length ? list.map((n) => `<div class="item"><span title="${esc(n)}">${bkTime(n)}</span><button class="btn small" data-restore="${esc(n)}">${t("restore")}</button></div>`).join("") : `<p class="muted">—</p>`;
 }
@@ -1326,6 +1327,37 @@ $("#settingsForm").addEventListener("submit", guard(async (e) => {
   d.subCFOnly = $("#subCFOnly").checked;
   d.subV6 = $("#subV6").checked;
   await api("POST", "api/settings", d); toast(t("saved")); await refreshStatus(); refreshInbounds();
+}));
+// ---------- SubMaster node (smnode.go) ----------
+function showSM(d) {
+  const st = $("#smSt"), now = Date.now() / 1000, s = d.status || {};
+  let h;
+  if (!d.paired) h = `<span class="pill gray">${esc(t("smNone"))}</span>`;
+  else if (!d.on) h = `<span class="pill gray">${esc(t("smOff"))}</span>`;
+  else if (s.connected) h = `<span class="pill ok">${esc(t("smConn"))}</span>`;
+  else h = `<span class="pill warn">${esc(t("smWait"))}</span>`;
+  if (d.target) h += ` <bdi dir="ltr" class="muted">${esc(d.target)}</bdi>`;
+  h += ` · ${esc(t("smClients").replace("{n}", d.clients || 0))}`;
+  if (d.on && s.lastErr) h += `<br><span class="err">${esc(s.lastErr)}</span>`;
+  if (s.lastCmd) h += `<br><span class="muted">${esc(t("smLast"))}: <bdi dir="ltr">${esc(s.lastCmd)}</bdi></span>`;
+  st.innerHTML = h;
+  $("#smCode").value = ""; $("#smCode").placeholder = d.paired ? t("smKeep") : "smn1.…";
+  $("#smOn").checked = !!d.on; $("#smOn").disabled = !d.paired;
+  $("#smForget").classList.toggle("hidden", !d.paired);
+  $("#smIns").innerHTML = (d.inbounds || []).length ? d.inbounds.map((i) => `<label class="chk"><input type="checkbox" value="${esc(i.id)}"${i.shared ? " checked" : ""}> <bdi dir="ltr">${esc(i.tag || i.id)} · ${esc(i.protocol)} ${esc(i.port)}${i.network ? " " + esc(i.network) : ""}${i.security && i.security !== "none" ? "/" + esc(i.security) : ""}</bdi></label>`).join("") : `<span class="muted">—</span>`;
+}
+async function loadSM() { showSM(await api("GET", "api/smnode")); }
+$("#smForm").addEventListener("submit", guard(async (e) => {
+  e.preventDefault();
+  const b = { on: $("#smOn").checked, shared: [...$("#smIns").querySelectorAll("input:checked")].map((x) => x.value) };
+  const c = $("#smCode").value.trim();
+  if (c) { b.code = c; b.on = true; }
+  showSM(await api("POST", "api/smnode", b)); toast(t("saved"));
+  setTimeout(() => loadSM().catch(() => {}), 3000);
+}));
+$("#smForget").addEventListener("click", guard(async () => {
+  if (!confirm(t("smForgetQ"))) return;
+  showSM(await api("POST", "api/smnode", { code: "" })); toast(t("done"));
 }));
 function showBBR(b) {
   const st = $("#bbrSt"), btn = $("#bbrOn");

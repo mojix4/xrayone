@@ -657,5 +657,20 @@
  "panel.ipsCallsWarp": "WARP",
  "panel.ipsCallsNote": "UDP leaves from WARP's location",
  "panel.ipsCallsNeedW": "Turn WARP on (WARP card) to pick WARP.",
- "panel.ipsCallsOffW": "WARP is off, so UDP is blocked now (never sent direct)."
+ "panel.ipsCallsOffW": "WARP is off, so UDP is blocked now (never sent direct).",
+ "panel.smT": "SubMaster node",
+ "panel.smH": "Pair this panel with SubMaster (paste the code from SubMaster's Nodes page). SubMaster can then see only the inbounds you tick and add, pause or delete clients named sm-… on them. Their expiry and GB limits are enforced here like any client's. This panel connects out to SubMaster, so no port needs to be opened here.",
+ "panel.smCode": "Pairing code from SubMaster",
+ "panel.smOn": "Connected to SubMaster",
+ "panel.smShare": "Inbounds SubMaster may use",
+ "panel.smShareH": "Only ticked inbounds are shown to SubMaster. Clients made by SubMaster start with sm- and appear in the Clients tab; you can still edit or delete them there.",
+ "panel.smForget": "Unpair",
+ "panel.smForgetQ": "Unpair from SubMaster? The sm- clients stay here until you delete them.",
+ "panel.smNone": "Not paired",
+ "panel.smOff": "Off",
+ "panel.smConn": "Connected",
+ "panel.smWait": "Connecting…",
+ "panel.smClients": "{n} sm- clients",
+ "panel.smLast": "Last command",
+ "panel.smKeep": "(paired; paste a new code to change)"
 }

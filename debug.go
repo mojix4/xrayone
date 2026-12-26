@@ -34,7 +34,7 @@ var debugRedactKeys = map[string]bool{
 	"presharedkey": true, "token": true, "license": true, "auth": true, "key": true, "seed": true,
 	"psk": true, "shortids": true, "shortid": true, "subtoken": true, "passhash": true, "mldsa65seed": true,
 	"decryption": true, "encryption": true, "publickey": true, "pbk": true, "sid": true, "acct": true,
-	"saved": true, "basepath": true, "spiderx": true,
+	"saved": true, "basepath": true, "spiderx": true, "code": true,
 }
 
 // redactJSON hides secret values in any JSON document; it falls back to

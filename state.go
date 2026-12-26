@@ -84,6 +84,8 @@ type Store struct {
 	Warp WarpSettings `json:"warp,omitempty"`
 	// ipsiphon country exits per inbound / site (ipsiphon.go)
 	Ips IpsSettings `json:"ipsiphon,omitempty"`
+	// SubMaster node link (smnode.go)
+	SMNode SMNodeSettings `json:"smNode,omitempty"`
 	// folders (folders.go)
 	InFolders  []Folder          `json:"inFolders,omitempty"`
 	ClFolders  []Folder          `json:"clFolders,omitempty"`
