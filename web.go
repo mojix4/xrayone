@@ -1,25 +1,28 @@
 package main
 
+// The web panel on the Iran server: login, dashboard, nodes, inbounds,
+// clients, subscriptions and the download mirror for joining nodes.
+
 import (
+	"bytes"
 	"crypto/subtle"
 	"embed"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"net"
 	"net/http"
-	"net/url"
-	"os"
-	"path/filepath"
-	"strconv"
+	"regexp"
+	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
-	qrcode "github.com/skip2/go-qrcode"
+	"github.com/skip2/go-qrcode"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -27,15 +30,41 @@ import (
 var webFS embed.FS
 
 type App struct {
-	store   *Store
-	cfg     *ConfigStore
-	job     *Job
-	sessMu  sync.Mutex
-	sess    map[string]time.Time
-	fails   map[string][]time.Time
-	tls     bool
-	traffic *trafficLog
-	usage   *usageLog
+	dir   string
+	cfg   PanelConfig
+	store *Store
+	tls   bool
+
+	sessMu   sync.Mutex
+	sessions map[string]time.Time
+	fails    map[string][]time.Time
+
+	errMu    sync.Mutex
+	applyErr string
+
+	job coreJob
+
+	// clients with traffic in the last stats rounds (dashboard "online")
+	seenMu sync.Mutex
+	seen   map[string]time.Time
+}
+
+type coreJob struct {
+	mu      sync.Mutex
+	Running bool   `json:"running"`
+	Log     string `json:"log"`
+	OK      bool   `json:"ok"`
+	Done    int64  `json:"done"`
+}
+
+func (j *coreJob) Write(p []byte) (int, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.Log += string(bytes.ReplaceAll(p, []byte("\r"), []byte("\n")))
+	if len(j.Log) > 100000 {
+		j.Log = j.Log[len(j.Log)-100000:]
+	}
+	return len(p), nil
 }
 
 func NewApp(dir string) (*App, error) {
@@ -43,23 +72,124 @@ func NewApp(dir string) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	a := &App{store: st, traffic: openTrafficLog(dir), usage: openUsageLog(dir), cfg: &ConfigStore{backupDir: filepath.Join(dir, "backups")}, job: &Job{},
-		sess: map[string]time.Time{}, fails: map[string][]time.Time{}}
-	ipsHook = a.ipsWrite // ipsiphon parts follow the state on every config write
-	return a, nil
+	return &App{dir: dir, cfg: LoadPanelConfig(dir), store: st, sessions: map[string]time.Time{}, fails: map[string][]time.Time{}}, nil
 }
 
-// ---------- helpers ----------
+// ---------- apply ----------
 
-func writeJSONResp(w http.ResponseWriter, code int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(code)
-	_ = json.NewEncoder(w).Encode(v)
+func (a *App) applyIran() error {
+	if err := ensureIranXray(a.dir); err != nil {
+		return err
+	}
+	if err := a.store.Update(func(st *State) error {
+		if st.StatsPort == 0 {
+			st.StatsPort = freePort(10000, 20000, st.UsedPorts(a.cfg.Port))
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	st, err := a.store.Get()
+	if err != nil {
+		return err
+	}
+	err = applyXrayConfig(xrayBin(), xrayConfigPath(a.dir), iranXrayUnit, BuildIranConfig(st), a.dir+"/backup")
+	a.errMu.Lock()
+	if err != nil {
+		a.applyErr = err.Error()
+	} else {
+		a.applyErr = ""
+	}
+	a.errMu.Unlock()
+	return err
 }
 
-func fail(w http.ResponseWriter, code int, err error) {
-	writeJSONResp(w, code, map[string]string{"error": err.Error()})
+// ---------- traffic + limits ----------
+
+func (a *App) statsLoop() {
+	for {
+		time.Sleep(time.Minute)
+		a.collectStats()
+	}
 }
+
+func (a *App) collectStats() {
+	st, err := a.store.Get()
+	if err != nil || st.StatsPort == 0 || xrayBin() == "" {
+		return
+	}
+	m, err := queryStats(xrayBin(), st.StatsPort)
+	if err != nil {
+		m = map[string]int64{}
+	}
+	changed := false
+	now := time.Now().Unix()
+	userUp, userDown, nodeUp, nodeDown := splitStats(m)
+	a.markSeen(userUp, userDown)
+	_ = a.store.Update(func(st *State) error {
+		for _, c := range st.Clients {
+			c.Up += userUp[c.Name]
+			c.Down += userDown[c.Name]
+			reason := ""
+			if c.Expiry > 0 && now > c.Expiry {
+				reason = "expired"
+			} else if c.Limit > 0 && c.Up+c.Down >= c.Limit {
+				reason = "limit"
+			}
+			if reason != c.Reason {
+				c.Reason = reason
+				changed = true
+			}
+		}
+		for _, n := range st.Nodes {
+			n.Up += nodeUp[n.ID]
+			n.Down += nodeDown[n.ID]
+		}
+		return nil
+	})
+	if changed {
+		if err := a.applyIran(); err != nil {
+			log.Printf("apply after limits: %v", err)
+		}
+	}
+}
+
+// markSeen remembers which clients moved traffic in this stats round.
+func (a *App) markSeen(up, down map[string]int64) {
+	a.seenMu.Lock()
+	defer a.seenMu.Unlock()
+	if a.seen == nil {
+		a.seen = map[string]time.Time{}
+	}
+	now := time.Now()
+	for _, m := range []map[string]int64{up, down} {
+		for k, v := range m {
+			if v > 0 {
+				a.seen[k] = now
+			}
+		}
+	}
+}
+
+// onlineClients: clients that moved traffic in the last 2 minutes (stats
+// are read every minute).
+func (a *App) onlineClients() int {
+	a.seenMu.Lock()
+	defer a.seenMu.Unlock()
+	n := 0
+	for k, t := range a.seen {
+		if time.Since(t) < 2*time.Minute+10*time.Second {
+			n++
+		} else {
+			delete(a.seen, k)
+		}
+	}
+	return n
+}
+
+// ---------- sessions ----------
+
+const cookieName = "sixray_s"
 
 func clientIP(r *http.Request) string {
 	h, _, err := net.SplitHostPort(r.RemoteAddr)
@@ -69,10 +199,6 @@ func clientIP(r *http.Request) string {
 	return h
 }
 
-// ---------- auth ----------
-
-const cookieName = "xo_session"
-
 func (a *App) authed(r *http.Request) bool {
 	c, err := r.Cookie(cookieName)
 	if err != nil {
@@ -80,13 +206,26 @@ func (a *App) authed(r *http.Request) bool {
 	}
 	a.sessMu.Lock()
 	defer a.sessMu.Unlock()
-	exp, ok := a.sess[c.Value]
+	exp, ok := a.sessions[c.Value]
 	if !ok || time.Now().After(exp) {
-		delete(a.sess, c.Value)
+		delete(a.sessions, c.Value)
 		return false
 	}
-	a.sess[c.Value] = time.Now().Add(12 * time.Hour)
 	return true
+}
+
+func (a *App) api(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !a.authed(r) {
+			jsonErr(w, 401, "login required")
+			return
+		}
+		if r.Method != "GET" && r.Header.Get("X-Requested-With") != "sixray" {
+			jsonErr(w, 403, "bad request origin")
+			return
+		}
+		h(w, r)
+	}
 }
 
 func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
@@ -94,1040 +233,1019 @@ func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 	a.sessMu.Lock()
 	recent := []time.Time{}
 	for _, t := range a.fails[ip] {
-		if time.Since(t) < 10*time.Minute {
+		if time.Since(t) < 5*time.Minute {
 			recent = append(recent, t)
 		}
 	}
 	a.fails[ip] = recent
 	a.sessMu.Unlock()
 	if len(recent) >= 5 {
-		fail(w, 429, errors.New("too many attempts, try again in 10 minutes"))
+		jsonErr(w, 429, "too many attempts, wait a few minutes")
 		return
 	}
-	var body struct{ User, Pass string }
-	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body)
-	cfg := a.store.Cfg
-	okUser := subtle.ConstantTimeCompare([]byte(body.User), []byte(cfg.User)) == 1
-	okPass := bcrypt.CompareHashAndPassword([]byte(cfg.PassHash), []byte(body.Pass)) == nil
-	if cfg.User == "" || cfg.PassHash == "" || !okUser || !okPass {
+	var b struct{ User, Pass string }
+	_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&b)
+	okUser := subtle.ConstantTimeCompare([]byte(b.User), []byte(a.cfg.User)) == 1
+	okPass := bcrypt.CompareHashAndPassword([]byte(a.cfg.PassHash), []byte(b.Pass)) == nil
+	if !okUser || !okPass {
 		a.sessMu.Lock()
 		a.fails[ip] = append(a.fails[ip], time.Now())
 		a.sessMu.Unlock()
-		time.Sleep(600 * time.Millisecond)
-		fail(w, 401, errors.New("wrong username or password"))
+		time.Sleep(700 * time.Millisecond)
+		jsonErr(w, 401, "wrong username or password")
 		return
 	}
-	tok := randHex(32)
+	tok := randHex(24)
 	a.sessMu.Lock()
-	a.sess[tok] = time.Now().Add(12 * time.Hour)
+	a.sessions[tok] = time.Now().Add(7 * 24 * time.Hour)
 	a.sessMu.Unlock()
-	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: tok, Path: a.store.Cfg.BasePath, HttpOnly: true,
+	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: tok, Path: a.cfg.BasePath, HttpOnly: true,
 		Secure: a.tls, SameSite: http.SameSiteStrictMode, MaxAge: 7 * 24 * 3600})
-	writeJSONResp(w, 200, map[string]bool{"ok": true})
+	writeJSON(w, map[string]bool{"ok": true})
 }
 
 func (a *App) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(cookieName); err == nil {
 		a.sessMu.Lock()
-		delete(a.sess, c.Value)
+		delete(a.sessions, c.Value)
 		a.sessMu.Unlock()
 	}
-	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: "", Path: a.store.Cfg.BasePath, MaxAge: -1})
-	writeJSONResp(w, 200, map[string]bool{"ok": true})
+	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: "", Path: a.cfg.BasePath, MaxAge: -1})
+	writeJSON(w, map[string]bool{"ok": true})
 }
 
-// api wraps a handler with auth and a CSRF header check on writes.
-func (a *App) api(h http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if !a.authed(r) {
-			fail(w, 401, errors.New("login required"))
-			return
-		}
-		if r.Method != http.MethodGet && r.Header.Get("X-XO") != "1" {
-			fail(w, 403, errors.New("bad request origin"))
-			return
-		}
-		h(w, r)
-	}
+func decode(r *http.Request, v any) error {
+	return json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(v)
 }
 
 // ---------- routes ----------
 
 func (a *App) Routes() http.Handler {
+	p := a.cfg.BasePath
 	mux := http.NewServeMux()
-	static, _ := fs.Sub(webFS, "web")
-	files := http.FileServer(http.FS(static))
-	mux.Handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// the files are built into the binary with no date: never let a
-		// browser keep an old app.js after an update
-		if strings.HasPrefix(r.URL.Path, "/fonts/") {
-			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable") // font files never change in place
-		} else {
-			w.Header().Set("Cache-Control", "no-cache")
-		}
-		files.ServeHTTP(w, r)
-	}))
-	mux.HandleFunc("POST /api/login", a.handleLogin)
-	mux.HandleFunc("POST /api/logout", a.handleLogout)
-	mux.HandleFunc("GET /api/status", a.api(a.handleStatus))
-	mux.HandleFunc("GET /api/inbounds", a.api(a.handleInbounds))
-	mux.HandleFunc("POST /api/inbounds", a.api(a.handleAddInbound))
-	mux.HandleFunc("DELETE /api/inbounds", a.api(a.handleDelInbound))
-	mux.HandleFunc("POST /api/inbounds/delete", a.api(a.handleDelInbounds))
-	mux.HandleFunc("GET /api/inbounds/detail", a.api(a.handleInboundDetail))
-	mux.HandleFunc("POST /api/inbounds/edit", a.api(a.handleEditInbound))
-	mux.HandleFunc("GET /api/users", a.api(a.handleUsers))
-	mux.HandleFunc("POST /api/users", a.api(a.handleAddUser))
-	mux.HandleFunc("POST /api/users/edit", a.api(a.handleEditUser))
-	mux.HandleFunc("POST /api/users/rename", a.api(a.handleRenameUser))
-	mux.HandleFunc("GET /api/users/daily", a.api(a.handleUserDaily))
-	mux.HandleFunc("GET /api/debug", a.api(a.handleDebug))
-	mux.HandleFunc("DELETE /api/users", a.api(a.handleDelUser))
-	mux.HandleFunc("POST /api/folders", a.api(a.handleFolderAdd))
-	mux.HandleFunc("POST /api/folders/rename", a.api(a.handleFolderRename))
-	mux.HandleFunc("POST /api/folders/delete", a.api(a.handleFolderDel))
-	mux.HandleFunc("POST /api/folders/move", a.api(a.handleFolderMove))
-	mux.HandleFunc("POST /api/clients", a.api(a.handleAddClient))
-	mux.HandleFunc("DELETE /api/clients", a.api(a.handleDelClient))
-	mux.HandleFunc("POST /api/clients/update", a.api(a.handleUpdateClient))
-	mux.HandleFunc("GET /api/qr", a.api(a.handleQR))
-	mux.HandleFunc("GET /api/wg", a.api(a.handleWG))
-	mux.HandleFunc("POST /api/core/install", a.api(a.handleInstall))
-	mux.HandleFunc("GET /api/core/job", a.api(func(w http.ResponseWriter, r *http.Request) { writeJSONResp(w, 200, a.job.Snapshot()) }))
-	mux.HandleFunc("POST /api/core/restart", a.api(a.handleRestart))
-	mux.HandleFunc("POST /api/core/enable-api", a.api(a.handleEnableAPI))
-	mux.HandleFunc("GET /api/config", a.api(a.handleRawConfig))
-	mux.HandleFunc("GET /api/xray/latest", a.api(a.handleXrayLatest))
-	mux.HandleFunc("POST /api/xray/update", a.api(a.handleXrayUpdate))
-	mux.HandleFunc("GET /api/backups", a.api(func(w http.ResponseWriter, r *http.Request) { writeJSONResp(w, 200, a.cfg.Backups()) }))
-	mux.HandleFunc("POST /api/backups/restore", a.api(a.handleRestore))
-	mux.HandleFunc("POST /api/settings", a.api(a.handleSettings))
-	mux.HandleFunc("POST /api/settings/live", a.api(a.handleLiveSetting))
-	mux.HandleFunc("GET /api/net/bbr", a.api(a.handleBBR))
-	mux.HandleFunc("POST /api/net/bbr", a.api(a.handleBBR))
-	mux.HandleFunc("GET /api/udpguard", a.api(a.handleUDPGuard))
-	mux.HandleFunc("GET /api/freeport", a.api(func(w http.ResponseWriter, r *http.Request) {
-		writeJSONResp(w, 200, map[string]int{"port": suggestPort()})
-	}))
-	mux.HandleFunc("GET /api/certs", a.api(func(w http.ResponseWriter, r *http.Request) { writeJSONResp(w, 200, FindCerts(a.store.dir)) }))
-	mux.HandleFunc("GET /api/presets", a.api(a.handlePresets))
-	mux.HandleFunc("POST /api/presets", a.api(a.handleCreatePresets))
-	mux.HandleFunc("POST /api/relays", a.api(a.handleAddRelay))
-	mux.HandleFunc("DELETE /api/relays", a.api(a.handleDelRelay))
-	mux.HandleFunc("GET /api/tunnels", a.api(a.handleTunnels))
-	mux.HandleFunc("POST /api/tunnels", a.api(a.handleAddTunnel))
-	mux.HandleFunc("DELETE /api/tunnels/{id}", a.api(a.handleDelTunnel))
-	mux.HandleFunc("POST /api/tunnels/{id}/deploy", a.api(a.handleDeployTunnel))
-	mux.HandleFunc("POST /api/tunnels/{id}/join", a.api(a.handleNewJoin))
-	mux.HandleFunc("POST /api/tunnels/{id}/test", a.api(a.handleTestTunnel))
-	mux.HandleFunc("POST /api/tunnels/{id}/method", a.api(a.handleTunnelMethod))
-	mux.HandleFunc("POST /api/tunnels/{id}/domain", a.api(a.handleTunnelDomain))
-	mux.HandleFunc("POST /api/tunnels/settings", a.api(a.handleTunnelSettings))
-	mux.HandleFunc("POST /api/tunnels/rcheck", a.api(a.handleRCheck))
-	mux.HandleFunc("POST /api/tunnels/csettings", a.api(a.handleCarrierSettings))
-	mux.HandleFunc("GET /api/tunnels/rcheck", a.api(a.handleRCheckView))
-	mux.HandleFunc("POST /api/tunnels/assign", a.api(a.handleTunnelAssign))
-	mux.HandleFunc("POST /api/tunnels/bulk", a.api(a.handleTunnelBulk))
-	mux.HandleFunc("POST /api/tunnels/{id}/pool", a.api(a.handleTunnelPool))
-	mux.HandleFunc("POST /api/tunnels/{id}/sni", a.api(a.handleTunnelSni))
-	mux.HandleFunc("POST /api/sni", a.api(a.handleSniSettings))
-	mux.HandleFunc("GET /api/sni", a.api(a.handleSniGet))
-	mux.HandleFunc("GET /api/warp", a.api(a.handleWarpGet))
-	mux.HandleFunc("GET /api/smnode", a.api(a.handleSMNodeGet))
-	mux.HandleFunc("POST /api/smnode", a.api(a.handleSMNodeSet))
-	mux.HandleFunc("POST /api/warp", a.api(a.handleWarpSet))
-	mux.HandleFunc("GET /api/ipsiphon", a.api(a.handleIpsGet))
-	mux.HandleFunc("POST /api/ipsiphon/domains", a.api(a.handleIpsDomains))
-	mux.HandleFunc("POST /api/ipsiphon/model", a.api(a.handleIpsModel))
-	mux.HandleFunc("POST /api/ipsiphon/calls", a.api(a.handleIpsCalls))
-	mux.HandleFunc("POST /api/ipsiphon/switch", a.api(a.handleIpsSwitch))
-	mux.HandleFunc("POST /api/ipsiphon/test", a.api(a.handleIpsTest))
-	mux.HandleFunc("POST /api/ipsiphon/psiphon/remove", a.api(a.handlePsxRemove))
-	mux.HandleFunc("POST /api/ipsiphon/proton/login", a.api(a.handlePVLogin))
-	mux.HandleFunc("POST /api/ipsiphon/proton/save", a.api(a.handlePVSave))
-	mux.HandleFunc("POST /api/ipsiphon/proton/remove", a.api(a.handlePVRemove))
-	mux.HandleFunc("POST /api/ipsiphon/wg/install", a.api(a.handleWGInstall))
-	mux.HandleFunc("POST /api/ipsiphon/wg/account", a.api(a.handleWGAccount))
-	mux.HandleFunc("POST /api/ipsiphon/wg/expiry", a.api(a.handleWGExpiry))
-	mux.HandleFunc("POST /api/ipsiphon/wg/remove", a.api(a.handleWGRemove))
-	mux.HandleFunc("POST /api/exit", a.api(a.handleExitSet))
-	mux.HandleFunc("POST /api/sni/revoke", a.api(a.handleSniRevoke))
-	mux.HandleFunc("POST /api/sni/domains", a.api(a.handleSniAdd))
-	mux.HandleFunc("POST /api/tunnels/{id}/revports", a.api(a.handleRevPorts))
-	mux.HandleFunc("POST /api/tunnels/dtsettings", a.api(a.handleDedSettings))
-	mux.HandleFunc("POST /api/reality/scan", a.api(a.handleRealityScan))
-	mux.HandleFunc("GET /api/reality/keys", a.api(a.handleRealityKeys))
-	mux.HandleFunc("GET /api/vless/enc", a.api(a.handleVlessEnc))
-	mux.HandleFunc("GET /api/live", a.api(a.handleLive))
-	mux.HandleFunc("GET /api/traffic/daily", a.api(a.handleTrafficDaily))
-	mux.HandleFunc("POST /api/agent/beat", a.handleBeat)
-	mux.HandleFunc("GET /api/agent/snapshot", a.handleAgentSnap)
-	mux.HandleFunc("POST /api/agent/snapshot-offer", a.handleAgentSnapOffer)
-	mux.HandleFunc("GET /api/snapshot", a.api(a.handleSnapDownload))
-	mux.HandleFunc("POST /api/snapshot/restore", a.api(a.handleSnapRestore))
-	mux.HandleFunc("GET /api/snapshot/offer", a.api(a.handleSnapOffer))
-	mux.HandleFunc("DELETE /api/snapshot/offer", a.api(a.handleSnapOffer))
-	mux.HandleFunc("POST /api/tunnels/{id}/speed", a.api(a.handleSpeedTest))
-	mux.HandleFunc("POST /api/tunnels/{id}/speedall", a.api(a.handleSpeedAll))
-	mux.HandleFunc("GET /api/agent/t/ping", a.handleTestPing)
-	mux.HandleFunc("GET /api/agent/t/dl", a.handleTestDown)
-	mux.HandleFunc("POST /api/agent/t/ul", a.handleTestUp)
-	mux.HandleFunc("POST /api/agent/t/res", a.handleTestResult)
-	mux.HandleFunc("POST /api/agent/rc/res", a.handleRCheckResult)
-	mux.HandleFunc("GET /api/agent/bin/{name}", a.handleAgentBin)
-	mux.HandleFunc("GET /api/agent/probe", a.handleAgentProbe)
-	mux.HandleFunc("GET /sub/{token}", a.handleSub)
-	mux.HandleFunc("GET /dl/{token}/{file}", a.handleMirror)
-
-	var h http.Handler = mux
-	h = securityHeaders(h)
-	if a.store.Cfg.BasePath != "/" {
-		base := strings.TrimSuffix(a.store.Cfg.BasePath, "/")
-		inner := http.StripPrefix(base, h)
-		h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == base {
-				http.Redirect(w, r, base+"/", http.StatusFound)
-				return
-			}
-			if !strings.HasPrefix(r.URL.Path, base+"/") {
-				http.NotFound(w, r)
-				return
-			}
-			inner.ServeHTTP(w, r)
+	sub, _ := fs.Sub(webFS, "web")
+	files := http.StripPrefix(p, http.FileServer(http.FS(sub)))
+	mux.HandleFunc("GET "+p+"{$}", func(w http.ResponseWriter, r *http.Request) {
+		b, _ := fs.ReadFile(sub, "index.html")
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write(b)
+	})
+	mux.Handle("GET "+p+"{file}", files)
+	mux.Handle("GET "+p+"fonts/{file}", files) // Vazirmatn (since 0.2.3)
+	if p != "/" {
+		mux.HandleFunc("GET "+strings.TrimSuffix(p, "/"), func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, p, http.StatusFound)
 		})
 	}
-	return h
+	mux.HandleFunc("POST "+p+"api/login", a.handleLogin)
+	mux.HandleFunc("POST "+p+"api/logout", a.handleLogout)
+	mux.HandleFunc("GET "+p+"api/status", a.api(a.handleStatus))
+	mux.HandleFunc("GET "+p+"api/qr", a.api(handleQR))
+	mux.HandleFunc("GET "+p+"api/server", a.api(a.handleServer))
+	mux.HandleFunc("GET "+p+"api/traffic/daily", a.api(a.handleDaily))
+	mux.HandleFunc("POST "+p+"api/core/update", a.api(a.handleCoreUpdate))
+	mux.HandleFunc("GET "+p+"api/core/job", a.api(a.handleCoreJob))
+	mux.HandleFunc("POST "+p+"api/core/restart", a.api(a.handleCoreRestart))
+	mux.HandleFunc("POST "+p+"api/apply", a.api(func(w http.ResponseWriter, r *http.Request) {
+		if err := a.applyIran(); err != nil {
+			jsonErr(w, 500, err.Error())
+			return
+		}
+		writeJSON(w, map[string]bool{"ok": true})
+	}))
+
+	mux.HandleFunc("GET "+p+"api/nodes", a.api(a.handleNodes))
+	mux.HandleFunc("POST "+p+"api/nodes", a.api(a.handleNodeAdd))
+	mux.HandleFunc("POST "+p+"api/nodes/{id}/deploy", a.api(a.handleNodeDeploy))
+	mux.HandleFunc("POST "+p+"api/nodes/{id}/test", a.api(a.handleNodeTest))
+	mux.HandleFunc("POST "+p+"api/nodes/{id}/ipv4block", a.api(a.handleNodeV4))
+	mux.HandleFunc("POST "+p+"api/nodes/{id}/refresh", a.api(a.handleNodeRefresh))
+	mux.HandleFunc("POST "+p+"api/nodes/{id}/update", a.api(a.handleNodeUpdate))
+	mux.HandleFunc("POST "+p+"api/nodes/{id}/countries", a.api(a.handleNodeCountries))
+	mux.HandleFunc("POST "+p+"api/nodes/{id}/countries/{cc}/test", a.api(a.handleCountryTest))
+	mux.HandleFunc("DELETE "+p+"api/nodes/{id}", a.api(a.handleNodeDelete))
+
+	mux.HandleFunc("GET "+p+"api/inbounds", a.api(a.handleInbounds))
+	mux.HandleFunc("POST "+p+"api/inbounds", a.api(a.handleInboundAdd))
+	mux.HandleFunc("PUT "+p+"api/inbounds/{id}", a.api(a.handleInboundEdit))
+	mux.HandleFunc("DELETE "+p+"api/inbounds/{id}", a.api(a.handleInboundDelete))
+
+	mux.HandleFunc("GET "+p+"api/clients", a.api(a.handleClients))
+	mux.HandleFunc("POST "+p+"api/clients", a.api(a.handleClientAdd))
+	mux.HandleFunc("PUT "+p+"api/clients/{id}", a.api(a.handleClientEdit))
+	mux.HandleFunc("DELETE "+p+"api/clients/{id}", a.api(a.handleClientDelete))
+	mux.HandleFunc("POST "+p+"api/sub/reset", a.api(a.handleAllSubReset))
+	mux.HandleFunc("GET "+p+"api/smnode", a.api(a.handleSMNodeGet))
+	mux.HandleFunc("POST "+p+"api/smnode", a.api(a.handleSMNodeSet))
+
+	mux.HandleFunc("GET "+p+"sub/{token}", a.handleSub)
+	mux.HandleFunc("GET "+p+"dl/{token}/{file}", a.handleMirror)
+	mux.HandleFunc("POST "+p+"dl/{token}/register", a.handleJoinRegister)
+	return securityHeaders(mux)
 }
 
 func securityHeaders(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'")
+		w.Header().Set("X-Frame-Options", "DENY")
 		h.ServeHTTP(w, r)
 	})
 }
 
-// ---------- handlers ----------
-
-func (a *App) host(r *http.Request) string {
-	if h := a.store.Cfg.PublicHost; h != "" {
-		return h
+func handleQR(w http.ResponseWriter, r *http.Request) {
+	t := r.URL.Query().Get("text")
+	if t == "" || len(t) > 2900 {
+		http.Error(w, "bad text", 400)
+		return
 	}
-	h, _, err := net.SplitHostPort(r.Host)
+	png, err := qrcode.Encode(t, qrcode.Medium, 360)
 	if err != nil {
-		h = r.Host
-	}
-	if h == "127.0.0.1" || h == "localhost" {
-		return ""
-	}
-	return h
-}
-
-func (a *App) handleStatus(w http.ResponseWriter, r *http.Request) {
-	cfg := a.store.Cfg
-	writeJSONResp(w, 200, map[string]any{
-		"core": DetectCore(), "version": version, "job": a.job.Snapshot(),
-		"settings": map[string]string{"publicHost": cfg.PublicHost, "subBase": cfg.SubBase, "subExtra": cfg.SubExtra, "subListen": cfg.SubListen, "subCFOnly": strconv.FormatBool(cfg.SubCFOnly), "subTheme": cfg.SubTheme, "subV6": strconv.FormatBool(cfg.SubV6), "subMirrors": strings.Join(a.subMirrors(), ","), "subAuto": strings.Join(a.subAuto(), ","), "liveDetail": strconv.FormatBool(!cfg.LiveOff), "domain": cfg.Domain, "listen": cfg.Listen, "panelURL": a.PanelURL()},
-	})
-}
-
-func (a *App) handleInbounds(w http.ResponseWriter, r *http.Request) {
-	root, core, err := a.cfg.Load()
-	if err != nil {
-		fail(w, 409, err)
-		return
-	}
-	host := a.host(r)
-	atag := apiTag(root)
-	out := []InboundView{}
-	seen := map[string]bool{}
-	for i, v := range asArr(root.Get("inbounds")) {
-		ib := asMap(v)
-		if ib == nil {
-			continue
-		}
-		network, security := streamInfo(ib)
-		iv := InboundView{ID: inboundID(ib, i), Tag: asStr(ib.Get("tag")), Protocol: asStr(ib.Get("protocol")),
-			Port: asStr(ib.Get("port")), Listen: asStr(ib.Get("listen")), Network: network, Security: security,
-			Managed: supportsClients(ib), System: (atag != "" && asStr(ib.Get("tag")) == atag) || isSystemTag(asStr(ib.Get("tag"))), Clients: []ClientView{}}
-		relays := a.relaysFor(iv.ID)
-		iv.Relays = relays
-		iv.Tunnels = a.tunnelStatus(iv.ID, ib)
-		iv.Single = singleUserSS(ib, host, Relay{})
-		if len(relays) > 0 {
-			iv.Single = singleUserSS(ib, host, relays[0])
-		}
-		cls := clientsOf(ib)
-		if isSystemTag(iv.Tag) {
-			iv.Managed, cls = false, nil
-		}
-		for _, cv := range cls {
-			c := asMap(cv)
-			if c == nil {
-				continue
-			}
-			email := asStr(c.Get("email"))
-			if isExtraEmail(email) {
-				continue // per-country configs show on the client (ipsiphon_users.go)
-			}
-			var meta *ClientMeta
-			if email != "" {
-				meta = a.store.Meta(email)
-				meta.Saved = nil
-				seen[email] = true
-			}
-			link, rl := ClientLinks(ib, c, host, relays)
-			if len(rl) > 0 {
-				link, rl = rl[0], rl[1:] // no direct link once the inbound has a tunnel or relay
-			}
-			iv.Clients = append(iv.Clients, ClientView{Email: email, Secret: clientSecret(iv.Protocol, c),
-				Flow: asStr(c.Get("flow")), Link: link, Relays: rl, Meta: meta})
-		}
-		// clients XRay One paused (expired / over limit) are kept in state
-		for _, m := range a.store.All() {
-			if raw, ok := m.Saved[iv.ID]; ok && m.Disabled {
-				if v, err := ParseOrdered(raw); err == nil {
-					c := asMap(v)
-					mm := m
-					mm.Saved = nil
-					iv.Clients = append(iv.Clients, ClientView{Email: m.Email, Secret: clientSecret(iv.Protocol, c),
-						Link: ClientLink(ib, c, host), Meta: &mm, Disabled: true})
-				}
-			}
-		}
-		out = append(out, iv)
-	}
-	inF, _, of := a.store.FolderView()
-	ws, ps := a.store.warpCopy(), a.store.ipsCopy()
-	for i := range out {
-		out[i].Folder = of[out[i].ID]
-		if !out[i].System && out[i].Tag != "" {
-			out[i].Exit = ipsExitOf(out[i].Tag, ps, ws)
-			out[i].Warp = onWarpList(out[i].Tag, ws)
-		}
-	}
-	writeJSONResp(w, 200, map[string]any{"inbounds": out, "core": core, "host": host, "folders": inF, "exits": a.exitOptions()})
-}
-
-// recent add-inbound nonces, so a request the browser resends after a
-// dropped connection does not create a second inbound or fail as "busy"
-type addRec struct {
-	id   string
-	at   time.Time
-	done chan struct{}
-}
-
-var (
-	addMu    sync.Mutex
-	addNonce = map[string]*addRec{}
-)
-
-// addBegin: first=true means go ahead (call addEnd after); otherwise id is
-// what the first request created ("" if it failed).
-func addBegin(n string) (first bool, id string) {
-	if n == "" {
-		return true, ""
-	}
-	addMu.Lock()
-	for k, v := range addNonce {
-		if time.Since(v.at) > 10*time.Minute {
-			delete(addNonce, k)
-		}
-	}
-	rec := addNonce[n]
-	if rec == nil {
-		addNonce[n] = &addRec{at: time.Now(), done: make(chan struct{})}
-		addMu.Unlock()
-		return true, ""
-	}
-	addMu.Unlock()
-	select {
-	case <-rec.done:
-	case <-time.After(45 * time.Second):
-	}
-	addMu.Lock()
-	defer addMu.Unlock()
-	return false, rec.id
-}
-
-func addEnd(n, id string) {
-	if n == "" {
-		return
-	}
-	addMu.Lock()
-	defer addMu.Unlock()
-	if rec := addNonce[n]; rec != nil {
-		rec.id = id
-		select {
-		case <-rec.done:
-		default:
-			close(rec.done)
-		}
-		if id == "" {
-			delete(addNonce, n) // failed: a new try may go ahead
-		}
-	}
-}
-
-// inboundOnPort names the inbound in the config that listens on port, if any.
-func (a *App) inboundOnPort(port int) string {
-	root, _, err := a.cfg.Load()
-	if err != nil {
-		return ""
-	}
-	for _, v := range asArr(root.Get("inbounds")) {
-		ib := asMap(v)
-		if fmt.Sprint(ib.Get("port")) == strconv.Itoa(port) {
-			return asStr(ib.Get("tag"))
-		}
-	}
-	return ""
-}
-
-func (a *App) handleAddInbound(w http.ResponseWriter, r *http.Request) {
-	var n NewInbound
-	if err := json.NewDecoder(r.Body).Decode(&n); err != nil {
-		fail(w, 400, err)
-		return
-	}
-	first, prev := addBegin(n.Nonce)
-	if !first {
-		if prev == "" {
-			fail(w, 409, errors.New("the same request is still running or failed; try again"))
-			return
-		}
-		writeJSONResp(w, 200, map[string]any{"ok": true, "id": prev}) // the browser sent the same add again
-		return
-	}
-	newID := ""
-	defer func() { addEnd(n.Nonce, newID) }()
-	if n.Port < 1 || n.Port > 65535 {
-		fail(w, 400, errors.New("port must be 1-65535"))
-		return
-	}
-	if !portFree(n.Port) {
-		if tag := a.inboundOnPort(n.Port); tag != "" {
-			fail(w, 400, fmt.Errorf("port %d is already used by inbound %s", n.Port, tag))
-		} else {
-			fail(w, 400, fmt.Errorf("port %d is already in use on this server", n.Port))
-		}
-		return
-	}
-	err := a.cfg.Mutate(func(root *OMap) error {
-		ib, err := BuildInbound(root, n)
-		if err != nil {
-			return err
-		}
-		ensureOutbounds(root)
-		root.Set("inbounds", append(asArr(root.Get("inbounds")), ib))
-		newID = asStr(ib.Get("tag"))
-		return nil
-	})
-	if err != nil {
-		newID = ""
-		fail(w, 400, err)
-		return
-	}
-	if n.Folder != "" && newID != "" {
-		if err := a.moveToFolder("in", n.Folder, []string{newID}); err != nil {
-			writeJSONResp(w, 200, map[string]any{"ok": true, "id": newID, "warn": err.Error()})
-			return
-		}
-	}
-	writeJSONResp(w, 200, map[string]any{"ok": true, "id": newID})
-}
-
-func (a *App) handleDelInbound(w http.ResponseWriter, r *http.Request) {
-	id := r.URL.Query().Get("id")
-	err := a.cfg.Mutate(func(root *OMap) error {
-		ib, idx := findInbound(root, id)
-		if ib == nil {
-			return errors.New("inbound not found")
-		}
-		if t := apiTag(root); t != "" && asStr(ib.Get("tag")) == t {
-			return errors.New("the API inbound is protected")
-		}
-		arr := asArr(root.Get("inbounds"))
-		root.Set("inbounds", append(append([]any{}, arr[:idx]...), arr[idx+1:]...))
-		return nil
-	})
-	if err != nil {
-		fail(w, 400, err)
-		return
-	}
-	_ = a.store.EditRelays(func(m map[string][]Relay) { delete(m, id) })
-	_ = a.moveToFolder("in", "", []string{id})
-	writeJSONResp(w, 200, map[string]bool{"ok": true})
-}
-
-type clientReq struct {
-	Inbound    string  `json:"inbound"`
-	Email      string  `json:"email"`
-	ExpiryDays float64 `json:"expiryDays"`
-	LimitGB    float64 `json:"limitGB"`
-	Note       string  `json:"note"`
-	Reset      bool    `json:"resetTraffic"`
-	Enable     bool    `json:"enable"`
-	SetExpiry  bool    `json:"setExpiry"`
-	SetLimit   bool    `json:"setLimit"`
-	FirstUse   bool    `json:"fromFirstUse"` // validity counts from the first connection
-	Monthly    *bool   `json:"monthly"`      // nil = unchanged
-	// CountryExits: one extra config per enabled country exit (nil = unchanged)
-	CountryExits *bool `json:"countryExits"`
-}
-
-func applyLimits(m *ClientMeta, req clientReq, isNew bool) {
-	if isNew || req.SetExpiry {
-		m.ExpiryUnix, m.StartDays = 0, 0
-		if req.ExpiryDays > 0 && req.FirstUse && m.Up+m.Down == 0 {
-			m.StartDays = req.ExpiryDays
-		} else if req.ExpiryDays > 0 {
-			m.ExpiryUnix = time.Now().Add(time.Duration(req.ExpiryDays * 24 * float64(time.Hour))).Unix()
-		}
-	}
-	if req.Monthly != nil {
-		setMonthly(m, *req.Monthly, time.Now())
-	}
-	if req.CountryExits != nil {
-		m.CountryExits = *req.CountryExits
-	}
-	if isNew || req.SetLimit {
-		m.LimitBytes = int64(req.LimitGB * 1024 * 1024 * 1024)
-	}
-	if req.Reset {
-		m.Up, m.Down = 0, 0
-	}
-	if req.Note != "" {
-		m.Note = req.Note
-	}
-}
-
-func (a *App) handleAddClient(w http.ResponseWriter, r *http.Request) {
-	var req clientReq
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		fail(w, 400, err)
-		return
-	}
-	if !reEmail.MatchString(req.Email) {
-		fail(w, 400, errors.New("name may use letters, digits and . _ @ + - only"))
-		return
-	}
-	err := a.cfg.Mutate(func(root *OMap) error {
-		ib, _ := findInbound(root, req.Inbound)
-		if ib == nil {
-			return errors.New("inbound not found")
-		}
-		for _, v := range clientsOf(ib) {
-			if asStr(asMap(v).Get("email")) == req.Email {
-				return errors.New("this name already exists on the inbound")
-			}
-		}
-		c, err := NewClient(ib, req.Email)
-		if err != nil {
-			return err
-		}
-		setClients(ib, append(clientsOf(ib), c))
-		return nil
-	})
-	if err != nil {
-		fail(w, 400, err)
-		return
-	}
-	a.store.Update(req.Email, func(m *ClientMeta) { applyLimits(m, req, true) })
-	writeJSONResp(w, 200, map[string]bool{"ok": true})
-}
-
-func (a *App) handleDelClient(w http.ResponseWriter, r *http.Request) {
-	inb, email := r.URL.Query().Get("inbound"), r.URL.Query().Get("email")
-	found := false
-	err := a.cfg.Mutate(func(root *OMap) error {
-		ib, _ := findInbound(root, inb)
-		if ib == nil {
-			return errors.New("inbound not found")
-		}
-		_, found = removeClient(ib, email)
-		return nil
-	})
-	if err != nil {
-		fail(w, 400, err)
-		return
-	}
-	a.store.Update(email, func(m *ClientMeta) {
-		if m.Saved != nil {
-			if _, ok := m.Saved[inb]; ok {
-				delete(m.Saved, inb)
-				found = true
-			}
-		}
-	})
-	// forget panel data once the name is gone from every inbound
-	if root, _, err := a.cfg.Load(); err == nil && !emailInUse(root, email) {
-		m := a.store.Meta(email)
-		if len(m.Saved) == 0 {
-			a.store.Forget(email)
-			a.usage.forget(email)
-		}
-	}
-	if !found {
-		fail(w, 404, errors.New("client not found"))
-		return
-	}
-	writeJSONResp(w, 200, map[string]bool{"ok": true})
-}
-
-func emailInUse(root *OMap, email string) bool {
-	for _, v := range asArr(root.Get("inbounds")) {
-		for _, c := range clientsOf(asMap(v)) {
-			if asStr(asMap(c).Get("email")) == email {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func (a *App) handleUpdateClient(w http.ResponseWriter, r *http.Request) {
-	var req clientReq
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		fail(w, 400, err)
-		return
-	}
-	a.store.Update(req.Email, func(m *ClientMeta) { applyLimits(m, req, false) })
-	if req.Enable {
-		if err := a.enableClient(req.Email); err != nil {
-			fail(w, 400, err)
-			return
-		}
-	}
-	writeJSONResp(w, 200, map[string]bool{"ok": true})
-}
-
-func (a *App) handleQR(w http.ResponseWriter, r *http.Request) {
-	png, err := qrcode.Encode(r.URL.Query().Get("text"), qrcode.Medium, 320)
-	if err != nil {
-		fail(w, 400, err)
+		http.Error(w, err.Error(), 500)
 		return
 	}
 	w.Header().Set("Content-Type", "image/png")
 	_, _ = w.Write(png)
 }
 
-func (a *App) handleInstall(w http.ResponseWriter, r *http.Request) {
-	var body struct{ Action, Version string }
-	_ = json.NewDecoder(r.Body).Decode(&body)
-	body.Version = asciiDigits(strings.TrimSpace(body.Version))
-	if body.Version != "" && !strings.HasPrefix(body.Version, "v") {
-		body.Version = "v" + body.Version
+// ---------- status / core ----------
+
+func (a *App) handleStatus(w http.ResponseWriter, r *http.Request) {
+	st, _ := a.store.Get()
+	core := DetectCore(iranXrayUnit)
+	a.errMu.Lock()
+	ae := a.applyErr
+	a.errMu.Unlock()
+	online := 0
+	for _, n := range st.Nodes {
+		if n.Online() {
+			online++
+		}
 	}
-	for _, ch := range body.Version {
-		if !strings.ContainsRune("v0123456789.", ch) {
-			fail(w, 400, errors.New("invalid version"))
+	var up, down int64
+	active := 0
+	for _, c := range st.Clients {
+		up += c.Up
+		down += c.Down
+		if c.Active() {
+			active++
+		}
+	}
+	writeJSON(w, map[string]any{
+		"version": version, "core": core, "panelUrl": a.panelURL(), "applyError": ae,
+		"ipv6": globalIPv6(), "publicHost": a.cfg.PublicHost, "domain": a.cfg.Domain, "tls": a.tls,
+		"nodes": len(st.Nodes), "nodesOnline": online, "inbounds": len(st.Inbounds),
+		"clients": len(st.Clients), "clientsActive": active, "clientsOnline": a.onlineClients(), "up": up, "down": down,
+		"allSub": a.subURL(st.AllToken), "hasCert": a.cfg.CertFile != "",
+		"countries": cfonCountries,
+	})
+}
+
+func (a *App) handleCoreUpdate(w http.ResponseWriter, r *http.Request) {
+	var b struct{ Version, URL string }
+	_ = decode(r, &b)
+	v := strings.TrimSpace(b.Version)
+	u := strings.TrimSpace(b.URL)
+	if u != "" && !strings.HasPrefix(u, "https://") && !strings.HasPrefix(u, "http://") {
+		jsonErr(w, 400, "mirror must be an http(s) URL of the Xray zip")
+		return
+	}
+	if v != "" && !regexp.MustCompile(`^v?[0-9][0-9.]*$`).MatchString(v) {
+		jsonErr(w, 400, "bad version")
+		return
+	}
+	if v != "" && !strings.HasPrefix(v, "v") {
+		v = "v" + v
+	}
+	j := &a.job
+	j.mu.Lock()
+	if j.Running {
+		j.mu.Unlock()
+		jsonErr(w, 409, "already running")
+		return
+	}
+	j.Running, j.Log, j.OK = true, "", false
+	j.mu.Unlock()
+	go func() {
+		err := installOwnXray(a.dir, xrayInstallOpts{Version: v, URL: u}, j)
+		if err == nil {
+			if st, _ := a.store.Get(); len(st.Inbounds) > 0 || len(st.Nodes) > 0 {
+				err = a.applyIran()
+			}
+			if err == nil {
+				err = restartAndCheck(iranXrayUnit)
+			}
+		}
+		j.mu.Lock()
+		j.Running, j.OK, j.Done = false, err == nil, time.Now().Unix()
+		if err != nil {
+			j.Log += "\nERROR: " + err.Error()
+		}
+		j.mu.Unlock()
+	}()
+	writeJSON(w, map[string]bool{"ok": true})
+}
+
+func (a *App) handleCoreJob(w http.ResponseWriter, r *http.Request) {
+	j := &a.job
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	writeJSON(w, map[string]any{"running": j.Running, "log": j.Log, "ok": j.OK, "done": j.Done})
+}
+
+func (a *App) handleCoreRestart(w http.ResponseWriter, r *http.Request) {
+	if err := restartAndCheck(iranXrayUnit); err != nil {
+		jsonErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, map[string]bool{"ok": true})
+}
+
+// ---------- nodes ----------
+
+type nodeView struct {
+	*Node
+	Online  bool   `json:"online"`
+	JoinCmd string `json:"joinCmd,omitempty"`
+	JoinErr string `json:"joinErr,omitempty"`
+	Inbound int    `json:"inboundCount"`
+}
+
+func (a *App) handleNodes(w http.ResponseWriter, r *http.Request) {
+	st, _ := a.store.Get()
+	out := []nodeView{}
+	for _, n := range st.Nodes {
+		v := nodeView{Node: n, Online: n.Online()}
+		if n.JoinToken != "" && n.JoinExp > time.Now().Unix() {
+			v.JoinCmd, _ = a.joinCommand(n)
+			if v.JoinCmd == "" {
+				_, err := a.joinCommand(n)
+				v.JoinErr = err.Error()
+			}
+		}
+		for _, ib := range st.Inbounds {
+			if ib.Exit == n.ID {
+				v.Inbound++
+			}
+		}
+		// never send secrets the browser does not need
+		cp := *n
+		cp.APIToken, cp.RealityPriv, cp.HostKey = "", "", ""
+		v.Node = &cp
+		out = append(out, v)
+	}
+	writeJSON(w, out)
+}
+
+var nameRe = regexp.MustCompile(`^[\p{L}\p{N} ._@-]{1,40}$`)
+
+func (a *App) handleNodeAdd(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		Name      string `json:"name"`
+		IPv6      string `json:"ipv6"`
+		SSHPort   int    `json:"sshPort"`
+		SSHUser   string `json:"sshUser"`
+		Password  string `json:"password"`
+		Method    string `json:"method"` // ssh | join
+		Transport string `json:"transport"`
+		SNI       string `json:"sni"`
+		IPv4Block bool   `json:"ipv4Block"`
+	}
+	if err := decode(r, &b); err != nil {
+		jsonErr(w, 400, err.Error())
+		return
+	}
+	b.IPv6 = strings.Trim(strings.TrimSpace(b.IPv6), "[]")
+	if b.Name == "" {
+		b.Name = "node-" + randHex(2)
+	}
+	if !nameRe.MatchString(b.Name) {
+		jsonErr(w, 400, "bad name")
+		return
+	}
+	if b.Method != "join" {
+		b.Method = "ssh"
+		if b.IPv6 == "" {
+			jsonErr(w, 400, "the node's IPv6 address is required")
 			return
 		}
 	}
-	if !a.job.StartCoreJob(orDefault(body.Action, "install"), body.Version) {
-		fail(w, 409, errors.New("a job is already running"))
-		return
-	}
-	writeJSONResp(w, 200, map[string]bool{"ok": true})
-}
-
-func (a *App) handleRestart(w http.ResponseWriter, r *http.Request) {
-	if err := restartCore(DetectCore()); err != nil {
-		fail(w, 500, err)
-		return
-	}
-	writeJSONResp(w, 200, map[string]bool{"ok": true})
-}
-
-func (a *App) handleEnableAPI(w http.ResponseWriter, r *http.Request) {
-	if err := a.cfg.Mutate(EnableAPI); err != nil {
-		fail(w, 400, err)
-		return
-	}
-	writeJSONResp(w, 200, map[string]bool{"ok": true})
-}
-
-func (a *App) handleRawConfig(w http.ResponseWriter, r *http.Request) {
-	core := DetectCore()
-	data, err := os.ReadFile(core.ConfigPath)
-	if err != nil {
-		fail(w, 404, err)
-		return
-	}
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	_, _ = w.Write(data)
-}
-
-func (a *App) handleRestore(w http.ResponseWriter, r *http.Request) {
-	var body struct{ Name string }
-	_ = json.NewDecoder(r.Body).Decode(&body)
-	name := filepath.Base(body.Name)
-	if !strings.HasPrefix(name, "config-") {
-		fail(w, 400, errors.New("invalid backup"))
-		return
-	}
-	data, err := os.ReadFile(filepath.Join(a.cfg.backupDir, name))
-	if err != nil {
-		fail(w, 404, err)
-		return
-	}
-	if err := a.cfg.RestoreRaw(data); err != nil {
-		fail(w, 400, err)
-		return
-	}
-	// an older backup has older tunnel inbounds (ports, clients, keys): put
-	// the current tunnels back on top. A failure here keeps the restored
-	// config (Mutate rolls back to it) and is only reported.
-	if err := a.cfg.Mutate(func(r *OMap) error {
-		if err := a.ensureTunnelSettings(r); err != nil {
-			return err
-		}
-		return a.applyTunnelConfig(r)
-	}); err != nil {
-		writeJSONResp(w, 200, map[string]any{"ok": true, "warn": "backup restored, but the tunnels could not be applied to it: " + err.Error()})
-		return
-	}
-	if servers, _, _ := a.store.TunnelsCopy(); len(servers) > 0 {
-		ids := []string{}
-		for _, s := range servers {
-			ids = append(ids, s.ID)
-		}
-		hub.PokeAll(ids) // a port armPort moved reaches them at once
-	}
-	writeJSONResp(w, 200, map[string]bool{"ok": true})
-}
-
-func (a *App) handleSettings(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		PublicHost, SubBase string
-		SubExtra, SubListen *string
-		SubCFOnly           *bool
-		SubTheme            *string
-		SubV6               *bool
-	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
-	if body.SubExtra != nil {
-		var keep []string
-		for _, s := range strings.FieldsFunc(*body.SubExtra, func(r rune) bool { return r == ',' || r == '\n' || r == ' ' }) {
-			s = strings.TrimRight(s, "/")
-			if u, err := url.Parse(s); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-				fail(w, 400, fmt.Errorf("not an address: %s (example https://sub.example.com:2096)", s))
-				return
-			}
-			keep = append(keep, s)
-		}
-		a.store.Cfg.SubExtra = strings.Join(keep, ",")
-	}
-	restart := false
-	if body.SubListen != nil {
-		l := strings.TrimSpace(*body.SubListen)
-		if l != "" && !strings.Contains(l, ":") {
-			l = ":" + l
-		}
-		if l != "" {
-			p, err := strconv.Atoi(portOf(l)[1:])
-			if err != nil || p < 1 || p > 65535 || l == a.store.Cfg.Listen || portOf(l) == portOf(a.store.Cfg.Listen) {
-				fail(w, 400, errors.New("pick a free port that is not the panel's own (Cloudflare proxies 443, 2053, 2083, 2087, 2096, 8443)"))
-				return
-			}
-			if l != a.store.Cfg.SubListen && !portFree(p) {
-				fail(w, 400, fmt.Errorf("port %d is in use", p))
-				return
-			}
-			if a.store.Cfg.CertFile == "" {
-				fail(w, 400, errors.New("the panel needs a certificate (domain + SSL) first"))
-				return
-			}
-		}
-		restart = l != a.store.Cfg.SubListen
-		a.store.Cfg.SubListen = l
-	}
-	if body.SubCFOnly != nil {
-		restart = restart || *body.SubCFOnly != a.store.Cfg.SubCFOnly
-		a.store.Cfg.SubCFOnly = *body.SubCFOnly
-	}
-	if body.SubTheme != nil {
-		th := strings.TrimSpace(*body.SubTheme)
-		if th != "" && !subThemes[th] {
-			fail(w, 400, fmt.Errorf("unknown theme %q", th))
+	if b.IPv6 != "" {
+		if ip := net.ParseIP(b.IPv6); ip != nil && ip.To4() != nil {
+			jsonErr(w, 400, "enter the node's IPv6 address (IPv4 is not used for nodes)")
 			return
 		}
-		a.store.Cfg.SubTheme = th
+		if net.ParseIP(b.IPv6) == nil && !regexp.MustCompile(`^[a-zA-Z0-9.-]+$`).MatchString(b.IPv6) {
+			jsonErr(w, 400, "bad IPv6 address or domain")
+			return
+		}
 	}
-	if body.SubV6 != nil && *body.SubV6 != a.store.Cfg.SubV6 {
-		a.store.Cfg.SubV6 = *body.SubV6
-		defer func() { // forwarders on the middle servers listen on IPv6 too, or stop
-			servers, _, _ := a.store.TunnelsCopy()
-			var ids []string
-			for _, s := range servers {
-				ids = append(ids, s.ID)
-			}
-			hub.PokeAll(ids)
-		}()
-	}
-	if restart {
-		defer a.subListenApply()
-	}
-	a.store.Cfg.PublicHost = strings.TrimSpace(body.PublicHost)
-	a.store.Cfg.SubBase = strings.TrimRight(strings.TrimSpace(body.SubBase), "/")
-	if err := a.store.SaveCfg(); err != nil {
-		fail(w, 500, err)
+	if b.SNI != "" && !regexp.MustCompile(`^[a-zA-Z0-9.-]+$`).MatchString(b.SNI) {
+		jsonErr(w, 400, "bad SNI")
 		return
 	}
-	writeJSONResp(w, 200, map[string]bool{"ok": true})
+	n := &Node{ID: randHex(4), Name: b.Name, IPv6: b.IPv6, SSHPort: b.SSHPort, SSHUser: orDefault(b.SSHUser, "root"),
+		Method: b.Method, Transport: b.Transport, SNI: b.SNI, IPv4Block: b.IPv4Block, State: "new", Created: time.Now().Unix()}
+	if n.SSHPort == 0 {
+		n.SSHPort = 22
+	}
+	newNodeLink(n)
+	if b.Method == "join" {
+		n.JoinToken, n.JoinExp, n.State = randHex(16), time.Now().Add(joinValidHr*time.Hour).Unix(), "waiting"
+	}
+	err := a.store.Update(func(st *State) error {
+		n.TestPort = freePort(10000, 20000, st.UsedPorts(a.cfg.Port))
+		st.Nodes = append(st.Nodes, n)
+		return nil
+	})
+	if err != nil {
+		jsonErr(w, 500, err.Error())
+		return
+	}
+	if b.Method == "ssh" {
+		go a.deployNode(n.ID, b.Password)
+	}
+	writeJSON(w, map[string]string{"id": n.ID})
 }
 
-// POST /api/settings/live {on}: live speed per inbound and client on/off.
-// Off means the panel never reads those counters for the live view.
-func (a *App) handleLiveSetting(w http.ResponseWriter, r *http.Request) {
-	var body struct {
+func (a *App) handleNodeDeploy(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		Password string `json:"password"`
+		Join     bool   `json:"join"`
+	}
+	_ = decode(r, &b)
+	id := r.PathValue("id")
+	st, _ := a.store.Get()
+	n := st.Node(id)
+	if n == nil {
+		jsonErr(w, 404, "no such node")
+		return
+	}
+	if b.Join || (n.Method == "join" && n.IPv6 == "") {
+		a.setNode(id, func(n *Node) {
+			n.JoinToken, n.JoinExp, n.State = randHex(16), time.Now().Add(joinValidHr*time.Hour).Unix(), "waiting"
+		})
+		writeJSON(w, map[string]bool{"ok": true})
+		return
+	}
+	go a.deployNode(id, b.Password)
+	writeJSON(w, map[string]bool{"ok": true})
+}
+
+func (a *App) handleNodeTest(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, a.testNode(r.PathValue("id")))
+}
+
+func (a *App) handleNodeRefresh(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	st, _ := a.store.Get()
+	n := st.Node(id)
+	if n == nil {
+		jsonErr(w, 404, "no such node")
+		return
+	}
+	var s AgentStatus
+	if err := agentCall(n, "GET", "/v1/status?probe=1", nil, nil, &s, 40*time.Second); err != nil {
+		a.setNode(id, func(n *Node) { n.LastError = err.Error() })
+		jsonErr(w, 502, err.Error())
+		return
+	}
+	a.setNode(id, func(n *Node) { n.Agent, n.LastSeen = &s, time.Now().Unix() })
+	writeJSON(w, s)
+}
+
+func (a *App) handleNodeV4(w http.ResponseWriter, r *http.Request) {
+	var b struct {
 		On bool `json:"on"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
-	a.store.Cfg.LiveOff = !body.On
-	if err := a.store.SaveCfg(); err != nil {
-		fail(w, 500, err)
+	_ = decode(r, &b)
+	if err := a.setNodeIPv4Block(r.PathValue("id"), b.On); err != nil {
+		jsonErr(w, 502, err.Error())
 		return
 	}
-	writeJSONResp(w, 200, map[string]bool{"ok": true})
+	writeJSON(w, map[string]bool{"ok": true})
 }
 
-// handleSub serves a client's subscription: every inbound the name is on.
-func (a *App) handleSub(w http.ResponseWriter, r *http.Request) {
-	tok := r.PathValue("token")
-	m := a.store.ByToken(tok)
-	if m == nil {
-		http.NotFound(w, r)
+func (a *App) handleNodeUpdate(w http.ResponseWriter, r *http.Request) {
+	if err := a.updateAndRepush(r.PathValue("id")); err != nil {
+		jsonErr(w, 502, err.Error())
 		return
 	}
-	root, _, err := a.cfg.Load()
-	if err != nil {
-		http.Error(w, "unavailable", 503)
-		return
-	}
-	var links []string
-	v6 := a.store.Cfg.SubV6 && r.URL.Query().Get("v6") == "1"
-	if !m.Disabled {
-		links = a.userLinksV(root, m.Email, a.subLinkHost(r), v6)
-	}
-	if wantsSubPage(r) {
-		a.serveSubPage(w, r, m, links)
-		return
-	}
-	// for the XRay One app: every address this subscription loads from
-	if all := a.subAllURLs(m.SubToken); len(all) > 1 {
-		w.Header().Set("XO-Subs", strings.Join(all, ","))
-	}
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Header().Set("Profile-Title", "base64:"+base64.StdEncoding.EncodeToString([]byte("XRay One · "+m.Email+map[bool]string{true: " · IPv6"}[v6])))
-	w.Header().Set("Profile-Update-Interval", "12")
-	w.Header().Set("Subscription-Userinfo", "upload="+itoa(m.Up)+"; download="+itoa(m.Down)+"; total="+itoa(m.LimitBytes)+"; expire="+itoa(m.ExpiryUnix))
-	if !m.Disabled {
-		// for the XRay One app: where this user can turn on the unblocker DNS
-		var ips []string
-		for _, e := range a.sniEntries() {
-			ips = append(ips, e.IP)
-		}
-		if len(ips) > 0 {
-			w.Header().Set("XO-Unblock", strings.Join(ips, ","))
-			h := a.store.sniCopy().Hours
-			if h <= 0 {
-				h = sniDefaultHours
-			}
-			w.Header().Set("XO-Unblock-Hours", strconv.Itoa(h))
-			// the entries also take signed activation (sniact.go)
-			w.Header().Set("XO-Act", "2")
-		}
-	}
-	_, _ = w.Write([]byte(base64.StdEncoding.EncodeToString([]byte(strings.Join(links, "\n")))))
+	writeJSON(w, map[string]bool{"ok": true})
 }
 
-func itoa(n int64) string { return strconv.FormatInt(n, 10) }
-
-// ---------- enforcement loop (expiry & traffic) ----------
-
-func (a *App) enableClient(email string) error {
-	m := a.store.Meta(email)
-	if !m.Disabled {
-		return nil
+// handleNodeCountries sets the Psiphon countries of a node. The node work
+// (agent update if old, one Psiphon per country on the node)
+// takes a while, so it runs in the background; the node's log and the
+// country status in the panel show how it goes.
+func (a *App) handleNodeCountries(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		Countries []string `json:"countries"`
 	}
-	a.store.mu.Lock()
-	saved := a.store.Clients[email].Saved
-	a.store.mu.Unlock()
-	err := a.cfg.Mutate(func(root *OMap) error {
-		for id, raw := range saved {
-			ib, _ := findInbound(root, id)
-			if ib == nil {
-				continue
+	if err := decode(r, &b); err != nil {
+		jsonErr(w, 400, err.Error())
+		return
+	}
+	id := r.PathValue("id")
+	want := normCountries(b.Countries)
+	var before []string
+	err := a.store.Update(func(st *State) error {
+		n := st.Node(id)
+		if n == nil {
+			return errors.New("no such node")
+		}
+		if n.APIFP == "" {
+			return errors.New("the node is not installed yet")
+		}
+		before = n.Countries
+		n.Countries = want
+		for cc := range n.CountryTests {
+			if !slices.Contains(want, cc) {
+				delete(n.CountryTests, cc)
 			}
-			v, err := ParseOrdered(raw)
-			if err != nil {
-				continue
-			}
-			setClients(ib, append(clientsOf(ib), v))
 		}
 		return nil
 	})
 	if err != nil {
-		return err
+		jsonErr(w, 400, err.Error())
+		return
 	}
-	a.store.Update(email, func(m *ClientMeta) { m.Disabled, m.Reason, m.Saved = false, "", nil })
+	added, removed := diffList(before, want), diffList(want, before)
+	go func() {
+		if len(added) > 0 {
+			a.nodeLog(id, "Countries on: %s", strings.Join(added, " "))
+		}
+		if len(removed) > 0 {
+			a.nodeLog(id, "Countries off: %s (links removed)", strings.Join(removed, " "))
+			// Iran first, so no client is routed to a path the node drops
+			if err := a.applyIran(); err != nil {
+				a.nodeLog(id, "ERROR updating Xray here: %v", err)
+			}
+		}
+		if err := a.pushNode(id); err != nil {
+			a.nodeLog(id, "ERROR sending the countries to the node: %v", err)
+			a.setNode(id, func(n *Node) { n.LastError = "countries: " + err.Error() })
+			return
+		}
+		if err := a.applyIran(); err != nil {
+			a.nodeLog(id, "ERROR updating Xray here: %v", err)
+		}
+	}()
+	writeJSON(w, map[string]any{"ok": true, "countries": want})
+}
+
+// diffList: items of b that are not in a.
+func diffList(a, b []string) []string {
+	out := []string{}
+	for _, x := range b {
+		if !slices.Contains(a, x) {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+func (a *App) handleCountryTest(w http.ResponseWriter, r *http.Request) {
+	id, cc := r.PathValue("id"), strings.ToUpper(r.PathValue("cc"))
+	st, _ := a.store.Get()
+	n := st.Node(id)
+	if n == nil || !validCountry(cc) || !slices.Contains(n.Countries, cc) {
+		jsonErr(w, 404, "country not enabled on this node")
+		return
+	}
+	var res TestResult
+	if err := agentCall(n, "POST", "/v1/cfon/test?cc="+cc, nil, nil, &res, 2*time.Minute); err != nil {
+		res = TestResult{At: time.Now().Unix(), Country: cc, Error: err.Error()}
+	}
+	a.setNode(id, func(n *Node) {
+		if n.CountryTests == nil {
+			n.CountryTests = map[string]*TestResult{}
+		}
+		rr := res
+		n.CountryTests[cc] = &rr
+	})
+	writeJSON(w, res)
+}
+
+func (a *App) handleNodeDelete(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	st, _ := a.store.Get()
+	n := st.Node(id)
+	if n == nil {
+		jsonErr(w, 404, "no such node")
+		return
+	}
+	remote := ""
+	if r.URL.Query().Get("remote") == "1" && n.APIFP != "" {
+		if err := agentCall(n, "POST", "/v1/uninstall", nil, nil, nil, 20*time.Second); err != nil {
+			remote = "could not remove it from the node: " + err.Error()
+		}
+	}
+	_ = a.store.Update(func(st *State) error {
+		out := st.Nodes[:0]
+		for _, x := range st.Nodes {
+			if x.ID != id {
+				out = append(out, x)
+			}
+		}
+		st.Nodes = out
+		for _, ib := range st.Inbounds {
+			if ib.Exit == id {
+				ib.Exit = "" // back to direct
+			}
+		}
+		return nil
+	})
+	_ = a.applyIran()
+	writeJSON(w, map[string]string{"ok": "removed", "warning": remote})
+}
+
+// ---------- inbounds ----------
+
+type inboundView struct {
+	*Inbound
+	ExitName string `json:"exitName"`
+	Clients  int    `json:"clients"`
+}
+
+func (a *App) handleInbounds(w http.ResponseWriter, r *http.Request) {
+	st, _ := a.store.Get()
+	out := []inboundView{}
+	for _, ib := range st.Inbounds {
+		v := inboundView{Inbound: ib}
+		if n := st.Node(ib.Exit); n != nil {
+			v.ExitName = n.Name
+		}
+		for _, c := range st.Clients {
+			for _, id := range c.Inbounds {
+				if id == ib.ID {
+					v.Clients++
+				}
+			}
+		}
+		cp := *ib
+		cp.RealityPriv = ""
+		v.Inbound = &cp
+		out = append(out, v)
+	}
+	writeJSON(w, out)
+}
+
+var presetNames = map[string]string{
+	"reality": "VLESS Reality", "ws-tls": "VLESS WS TLS", "xhttp-tls": "VLESS XHTTP TLS",
+	"trojan": "Trojan TLS", "vmess": "VMess WS", "ss": "Shadowsocks",
+}
+
+func (a *App) handleInboundAdd(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		Preset string `json:"preset"`
+		Remark string `json:"remark"`
+		Port   int    `json:"port"`
+		SNI    string `json:"sni"`
+		Path   string `json:"path"`
+		Exit   string `json:"exit"`
+		Egress string `json:"egress"`
+		AddAll bool   `json:"addAll"`
+	}
+	if err := decode(r, &b); err != nil {
+		jsonErr(w, 400, err.Error())
+		return
+	}
+	if _, ok := presetNames[b.Preset]; !ok {
+		jsonErr(w, 400, "unknown preset")
+		return
+	}
+	if b.SNI != "" && !regexp.MustCompile(`^[a-zA-Z0-9.-]+(:[0-9]+)?$`).MatchString(b.SNI) {
+		jsonErr(w, 400, "bad SNI")
+		return
+	}
+	if b.Remark != "" && !nameRe.MatchString(b.Remark) {
+		jsonErr(w, 400, "bad name")
+		return
+	}
+	if b.Egress != egressV6 {
+		b.Egress = egressWarp
+	}
+	ib := &Inbound{ID: randHex(4), Preset: b.Preset, Remark: b.Remark, Exit: b.Exit, Egress: b.Egress, Enabled: true, Created: time.Now().Unix()}
+	ib.Tag = "in-" + ib.ID
+	if ib.Remark == "" {
+		ib.Remark = presetNames[b.Preset]
+	}
+	path := b.Path
+	if path == "" {
+		path = "/" + randHex(5)
+	}
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	needTLS := func() error {
+		if a.cfg.CertFile == "" || a.cfg.Domain == "" {
+			return errors.New("this preset needs SSL: set a domain certificate in the SSH menu first (sixray → SSL)")
+		}
+		cf, kf, err := shareCert(a.dir, a.cfg.Domain, a.cfg.CertFile, a.cfg.KeyFile)
+		if err != nil {
+			return err
+		}
+		ib.Security, ib.SNI, ib.CertFile, ib.KeyFile = "tls", a.cfg.Domain, cf, kf
+		return nil
+	}
+	var err error
+	switch b.Preset {
+	case "reality":
+		ib.Protocol, ib.Network, ib.Security = "vless", "tcp", "reality"
+		sni := orDefault(b.SNI, defaultSNI)
+		host, port, perr := net.SplitHostPort(sni)
+		if perr != nil {
+			host, port = sni, "443"
+		}
+		ib.SNI, ib.Dest = host, host+":"+port
+		ib.RealityPriv, ib.RealityPub = genX25519()
+		ib.ShortID = randHex(4)
+	case "ws-tls":
+		ib.Protocol, ib.Network, ib.Path = "vless", "ws", path
+		err = needTLS()
+	case "xhttp-tls":
+		ib.Protocol, ib.Network, ib.Path = "vless", "xhttp", path
+		err = needTLS()
+	case "trojan":
+		ib.Protocol, ib.Network = "trojan", "tcp"
+		err = needTLS()
+	case "vmess":
+		ib.Protocol, ib.Network, ib.Path, ib.Security = "vmess", "ws", path, "none"
+		if a.cfg.CertFile != "" {
+			err = needTLS()
+		}
+	case "ss":
+		ib.Protocol, ib.Network, ib.Security, ib.SSMethod = "shadowsocks", "tcp", "none", "chacha20-ietf-poly1305"
+	}
+	if err != nil {
+		jsonErr(w, 400, err.Error())
+		return
+	}
+	err = a.store.Update(func(st *State) error {
+		if ib.Exit != "" && st.Node(ib.Exit) == nil {
+			return errors.New("no such node")
+		}
+		used := st.UsedPorts(a.cfg.Port)
+		if b.Port != 0 {
+			if used[b.Port] || !portFree(b.Port) {
+				return fmt.Errorf("port %d is already in use (TCP or UDP)", b.Port)
+			}
+			ib.Port = b.Port
+		} else if ib.Port = freePort(20000, 60000, used); ib.Port == 0 {
+			return errors.New("no free port found")
+		}
+		st.Inbounds = append(st.Inbounds, ib)
+		if b.AddAll {
+			for _, c := range st.Clients {
+				c.Inbounds = append(c.Inbounds, ib.ID)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		jsonErr(w, 400, err.Error())
+		return
+	}
+	if err := a.syncExit(ib.Exit); err != nil {
+		writeJSON(w, map[string]string{"id": ib.ID, "warning": err.Error()})
+		return
+	}
+	writeJSON(w, map[string]string{"id": ib.ID})
+}
+
+func (a *App) handleInboundEdit(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		Exit    *string `json:"exit"`
+		Egress  *string `json:"egress"`
+		Enabled *bool   `json:"enabled"`
+		Remark  *string `json:"remark"`
+	}
+	if err := decode(r, &b); err != nil {
+		jsonErr(w, 400, err.Error())
+		return
+	}
+	id := r.PathValue("id")
+	exit := ""
+	err := a.store.Update(func(st *State) error {
+		ib := st.Inbound(id)
+		if ib == nil {
+			return errors.New("no such inbound")
+		}
+		defer func() { exit = ib.Exit }()
+		if b.Egress != nil {
+			if *b.Egress == egressV6 {
+				ib.Egress = egressV6
+			} else {
+				ib.Egress = egressWarp
+			}
+		}
+		if b.Exit != nil {
+			if *b.Exit != "" && st.Node(*b.Exit) == nil {
+				return errors.New("no such node")
+			}
+			ib.Exit = *b.Exit
+		}
+		if b.Enabled != nil {
+			ib.Enabled = *b.Enabled
+		}
+		if b.Remark != nil && nameRe.MatchString(*b.Remark) {
+			ib.Remark = *b.Remark
+		}
+		return nil
+	})
+	if err != nil {
+		jsonErr(w, 400, err.Error())
+		return
+	}
+	if err := a.syncExit(exit); err != nil {
+		jsonErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, map[string]bool{"ok": true})
+}
+
+func (a *App) handleInboundDelete(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	_ = a.store.Update(func(st *State) error {
+		out := st.Inbounds[:0]
+		for _, x := range st.Inbounds {
+			if x.ID != id {
+				out = append(out, x)
+			}
+		}
+		st.Inbounds = out
+		for _, c := range st.Clients {
+			c.Inbounds = without(c.Inbounds, id)
+		}
+		return nil
+	})
+	if err := a.applyIran(); err != nil {
+		jsonErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, map[string]bool{"ok": true})
+}
+
+func without(s []string, v string) []string {
+	out := []string{}
+	for _, x := range s {
+		if x != v {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+// ---------- clients ----------
+
+type clientView struct {
+	*Client
+	Links  []linkItem `json:"links"`
+	SubURL string     `json:"subUrl"`
+}
+
+func (a *App) handleClients(w http.ResponseWriter, r *http.Request) {
+	st, _ := a.store.Get()
+	out := []clientView{}
+	for _, c := range st.Clients {
+		out = append(out, clientView{Client: c, Links: a.clientLinks(st, c), SubURL: a.subURL(c.SubToken)})
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Created < out[j].Created })
+	writeJSON(w, out)
+}
+
+var clientNameRe = regexp.MustCompile(`^[A-Za-z0-9._@-]{1,32}$`)
+
+type clientBody struct {
+	Name     *string   `json:"name"`
+	Days     *int      `json:"days"`    // from now; 0 = never
+	LimitGB  *float64  `json:"limitGb"` // 0 = unlimited
+	Enabled  *bool     `json:"enabled"`
+	Inbounds *[]string `json:"inbounds"`
+	Note     *string   `json:"note"`
+	Reset    bool      `json:"resetTraffic"`
+}
+
+func (b clientBody) apply(st *State, c *Client) error {
+	if b.Name != nil {
+		if !clientNameRe.MatchString(*b.Name) {
+			return errors.New("name: letters, digits and . _ @ - only (max 32)")
+		}
+		for _, x := range st.Clients {
+			if x.ID != c.ID && strings.EqualFold(x.Name, *b.Name) {
+				return errors.New("a client with this name already exists")
+			}
+		}
+		c.Name = *b.Name
+	}
+	if b.Days != nil {
+		if *b.Days <= 0 {
+			c.Expiry = 0
+		} else {
+			c.Expiry = time.Now().Add(time.Duration(*b.Days) * 24 * time.Hour).Unix()
+		}
+	}
+	if b.LimitGB != nil {
+		c.Limit = int64(*b.LimitGB * 1024 * 1024 * 1024)
+	}
+	if b.Enabled != nil {
+		c.Enabled = *b.Enabled
+	}
+	if b.Inbounds != nil {
+		ids := []string{}
+		for _, id := range *b.Inbounds {
+			if st.Inbound(id) != nil {
+				ids = append(ids, id)
+			}
+		}
+		c.Inbounds = ids
+	}
+	if b.Note != nil {
+		c.Note = *b.Note
+	}
+	if b.Reset {
+		c.Up, c.Down = 0, 0
+	}
+	now := time.Now().Unix()
+	c.Reason = ""
+	if c.Expiry > 0 && now > c.Expiry {
+		c.Reason = "expired"
+	} else if c.Limit > 0 && c.Up+c.Down >= c.Limit {
+		c.Reason = "limit"
+	}
 	return nil
 }
 
-func (a *App) disableClient(email, reason string) {
-	saved := map[string]json.RawMessage{}
-	err := a.cfg.Mutate(func(root *OMap) error {
-		for i, v := range asArr(root.Get("inbounds")) {
-			ib := asMap(v)
-			if c, ok := removeClient(ib, email); ok {
-				saved[inboundID(ib, i)] = json.RawMessage(EncodeIndent(c))
-			}
+func (a *App) handleClientAdd(w http.ResponseWriter, r *http.Request) {
+	var b clientBody
+	if err := decode(r, &b); err != nil {
+		jsonErr(w, 400, err.Error())
+		return
+	}
+	if b.Name == nil || *b.Name == "" {
+		jsonErr(w, 400, "name is required")
+		return
+	}
+	c := &Client{ID: randHex(4), UUID: newUUID(), Password: randHex(12), SubToken: randHex(16), Enabled: true, Created: time.Now().Unix()}
+	err := a.store.Update(func(st *State) error {
+		if err := b.apply(st, c); err != nil {
+			return err
 		}
+		st.Clients = append(st.Clients, c)
 		return nil
 	})
 	if err != nil {
-		log.Printf("disable %s: %v", email, err)
+		jsonErr(w, 400, err.Error())
 		return
 	}
-	a.store.Update(email, func(m *ClientMeta) {
-		m.Disabled, m.Reason = true, reason
-		if m.Saved == nil {
-			m.Saved = map[string]json.RawMessage{}
+	if err := a.applyIran(); err != nil {
+		writeJSON(w, map[string]string{"id": c.ID, "warning": err.Error()})
+		return
+	}
+	writeJSON(w, map[string]string{"id": c.ID})
+}
+
+func (a *App) handleClientEdit(w http.ResponseWriter, r *http.Request) {
+	var b clientBody
+	if err := decode(r, &b); err != nil {
+		jsonErr(w, 400, err.Error())
+		return
+	}
+	id := r.PathValue("id")
+	err := a.store.Update(func(st *State) error {
+		c := st.Client(id)
+		if c == nil {
+			return errors.New("no such client")
 		}
-		for k, v := range saved {
-			m.Saved[k] = v
-		}
+		return b.apply(st, c)
 	})
-	log.Printf("paused %s (%s)", email, reason)
-}
-
-func (a *App) Enforce() {
-	var apiTried, inTried time.Time
-	for {
-		func() {
-			core := DetectCore()
-			if !core.Installed || !core.ConfigOK {
-				return
-			}
-			if core.APIAddr == "" && time.Since(apiTried) > 30*time.Minute {
-				// per-user traffic is counted by default; this only adds the
-				// missing stats/api parts and never rewrites other sections
-				apiTried = time.Now()
-				if err := a.cfg.Mutate(EnableAPI); err != nil {
-					log.Printf("could not turn on traffic stats: %v", err)
-				} else {
-					log.Printf("traffic stats turned on")
-					core = DetectCore()
-				}
-			}
-			if core.APIAddr != "" && !a.store.Cfg.LiveOff && time.Since(inTried) > 30*time.Minute {
-				// live speed per inbound needs per-inbound counters (one core restart, once)
-				inTried = time.Now()
-				if root, _, err := a.cfg.Load(); err == nil && !hasInboundStats(root) {
-					if err := a.cfg.Mutate(EnableInboundStats); err != nil {
-						log.Printf("could not turn on inbound stats: %v", err)
-					}
-				}
-			}
-			if core.APIAddr != "" {
-				if st, err := statsQuery(core, core.APIAddr); err == nil {
-					a.countTraffic(st)
-				}
-			}
-			sniCountUse(sniSvc.TakeUsage()) // the unblocker on this server
-			a.monthlyResets(time.Now())
-			now := time.Now().Unix()
-			for _, m := range a.store.All() {
-				if m.Disabled {
-					continue
-				}
-				if m.ExpiryUnix > 0 && now > m.ExpiryUnix {
-					a.disableClient(m.Email, "expired")
-				} else if m.LimitBytes > 0 && m.Up+m.Down >= m.LimitBytes {
-					a.disableClient(m.Email, "traffic")
-				}
-			}
-		}()
-		time.Sleep(60 * time.Second)
-	}
-}
-
-// subLinks: an inbound with a tunnel or a relay address (a middle server the
-// admin set up by hand) is served only through those; the direct link to this
-// server is left out of subscriptions.
-func subLinks(direct string, relayLinks []string, relays []Relay) []string {
-	if len(relays) > 0 && len(relayLinks) > 0 {
-		return relayLinks
-	}
-	return append([]string{direct}, relayLinks...)
-}
-
-// userLinks is what a client's subscription holds (tunneled inbounds give
-// only their tunnel links).
-func (a *App) userLinks(root *OMap, email, host string) []string {
-	return a.userLinksV(root, email, host, false)
-}
-
-// userLinksV with v6: the IPv6 subscription, only tunneled inbounds, each
-// through its middle servers' IPv6.
-func (a *App) userLinksV(root *OMap, email, host string, v6 bool) []string {
-	var links []string
-	for i, v := range asArr(root.Get("inbounds")) {
-		ib := asMap(v)
-		for _, cv := range clientsOf(ib) {
-			c := asMap(cv)
-			ce := asStr(c.Get("email"))
-			if b, id := extraBase(ce); isExtraEmail(ce) && b == email && !v6 {
-				// a per-country config (ipsiphon_users.go)
-				lc := NewOMap()
-				for _, k := range c.keys {
-					lc.Set(k, c.Get(k))
-				}
-				lc.Set("_label", ipsExtraLabel(email, id))
-				relays := a.relaysForV(inboundID(ib, i), false)
-				l, rl := ClientLinks(ib, lc, host, relays)
-				links = append(links, subLinks(l, rl, relays)...)
-				continue
-			}
-			if ce == email {
-				relays := a.relaysForV(inboundID(ib, i), v6)
-				if v6 {
-					if len(relays) > 0 {
-						_, rl := ClientLinks(ib, c, host, relays)
-						links = append(links, rl...)
-					}
-					continue
-				}
-				l, rl := ClientLinks(ib, c, host, relays)
-				links = append(links, subLinks(l, rl, relays)...)
-			}
-		}
-	}
-	return links
-}
-
-// handleWG lists a client's WireGuard links; the page turns each into a
-// .conf file and QR for the official WireGuard app.
-func (a *App) handleWG(w http.ResponseWriter, r *http.Request) {
-	m := a.store.ByToken(r.URL.Query().Get("token"))
-	if m == nil {
-		writeJSONResp(w, 404, map[string]string{"error": "not found"})
-		return
-	}
-	root, _, err := a.cfg.Load()
 	if err != nil {
-		writeJSONResp(w, 503, map[string]string{"error": err.Error()})
+		jsonErr(w, 400, err.Error())
 		return
 	}
-	out := []string{}
-	for _, l := range a.userLinks(root, m.Email, a.host(r)) {
-		if strings.HasPrefix(l, "wireguard://") {
-			out = append(out, l)
+	if err := a.applyIran(); err != nil {
+		jsonErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, map[string]bool{"ok": true})
+}
+
+func (a *App) handleClientDelete(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	_ = a.store.Update(func(st *State) error {
+		out := st.Clients[:0]
+		for _, x := range st.Clients {
+			if x.ID != id {
+				out = append(out, x)
+			}
+		}
+		st.Clients = out
+		return nil
+	})
+	if err := a.applyIran(); err != nil {
+		jsonErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, map[string]bool{"ok": true})
+}
+
+func (a *App) handleAllSubReset(w http.ResponseWriter, r *http.Request) {
+	tok := randHex(16)
+	_ = a.store.Update(func(st *State) error { st.AllToken = tok; return nil })
+	writeJSON(w, map[string]string{"allSub": a.subURL(tok)})
+}
+
+// handleSub serves one client's links, or every active client's links for the all-configs token.
+func (a *App) handleSub(w http.ResponseWriter, r *http.Request) {
+	tok := r.PathValue("token")
+	st, _ := a.store.Get()
+	links := []string{}
+	var one *Client
+	if tok != "" && subtle.ConstantTimeCompare([]byte(tok), []byte(st.AllToken)) == 1 {
+		for _, c := range st.Clients {
+			if c.Active() {
+				for _, l := range a.clientLinks(st, c, true) {
+					links = append(links, l.Link)
+				}
+			}
+		}
+	} else {
+		for _, c := range st.Clients {
+			if len(tok) == 32 && subtle.ConstantTimeCompare([]byte(c.SubToken), []byte(tok)) == 1 {
+				one = c
+			}
+		}
+		if one == nil {
+			http.NotFound(w, r)
+			return
+		}
+		if one.Active() {
+			for _, l := range a.clientLinks(st, one) {
+				links = append(links, l.Link)
+			}
+		}
+		total := one.Limit
+		w.Header().Set("Subscription-Userinfo", fmt.Sprintf("upload=%d; download=%d; total=%d; expire=%d", one.Up, one.Down, total, one.Expiry))
+		w.Header().Set("Profile-Title", "SixRay "+one.Name)
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Profile-Update-Interval", "12")
+	_, _ = io.WriteString(w, subBody(links))
+}
+
+// syncExit makes the exit node ready for what its inbounds need (an
+// IPv6-only path needs a 0.2.0 agent: it is updated first) and then
+// updates Xray here. With no exit node only Xray here is updated.
+func (a *App) syncExit(nodeID string) error {
+	st, _ := a.store.Get()
+	if n := st.Node(nodeID); n != nil && nodeLinkReady(n) && n.APIFP != "" && nodeUsesPaths(st, n) {
+		need := false
+		if n.Agent == nil || versionLess(n.Agent.Version, minPathAgent) || !slices.Contains(n.Agent.Paths, pathV6) {
+			need = true
+		}
+		if need {
+			if err := a.pushNode(nodeID); err != nil {
+				_ = a.applyIran()
+				return fmt.Errorf("node %s: %v", n.Name, err)
+			}
 		}
 	}
-	writeJSONResp(w, 200, out)
+	return a.applyIran()
+}
+
+// splitStats sums Xray's traffic counters per client and per node:
+// "alice" and its country copies "alice~DE" all count to alice; every
+// egress path outbound of a node ("node-<id>", "node-<id>-v6",
+// "node-<id>-cf-DE") counts to that node.
+func splitStats(m map[string]int64) (userUp, userDown, nodeUp, nodeDown map[string]int64) {
+	userUp, userDown = map[string]int64{}, map[string]int64{}
+	nodeUp, nodeDown = map[string]int64{}, map[string]int64{}
+	for k, v := range m {
+		f := strings.Split(k, ">>>")
+		if len(f) != 4 || f[2] != "traffic" {
+			continue
+		}
+		up := f[3] == "uplink"
+		switch f[0] {
+		case "user":
+			name, _, _ := strings.Cut(f[1], "~")
+			if up {
+				userUp[name] += v
+			} else {
+				userDown[name] += v
+			}
+		case "outbound":
+			if id, ok := strings.CutPrefix(f[1], "node-"); ok {
+				id, _, _ = strings.Cut(id, "-")
+				if up {
+					nodeUp[id] += v
+				} else {
+					nodeDown[id] += v
+				}
+			}
+		}
+	}
+	return
 }

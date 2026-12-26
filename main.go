@@ -1,25 +1,34 @@
 package main
 
+// SixRay: a small panel for  client → Iran (IPv4+IPv6) → IPv6 → foreign
+// node (IPv6 only) → IPv6 direct / IPv4 via Cloudflare WARP → internet.
+
 import (
 	"crypto/tls"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	"golang.org/x/term"
 )
 
-var version = "1.1.0"
+var version = "0.3.0"
+
+func dataDir() string {
+	if d := os.Getenv("SIXRAY_DIR"); d != "" {
+		return d
+	}
+	return "/etc/sixray"
+}
 
 func main() {
-	dir := os.Getenv("XRAY_ONE_DIR")
-	if dir == "" {
-		dir = "/etc/xray-one"
-	}
+	dir := dataDir()
 	cmd := ""
 	if len(os.Args) > 1 {
 		cmd = os.Args[1]
@@ -29,75 +38,73 @@ func main() {
 		serve(dir)
 	case "init":
 		initDefaults(dir, true)
-	case "", "menu", "setup":
+	case "", "menu":
 		if cmd == "" && !term.IsTerminal(int(os.Stdin.Fd())) {
-			serve(dir)
-			return
-		}
-		// a middle server has no panel: its own menu
-		if _, err := os.Stat(filepath.Join(dir, "panel.json")); err != nil && len(agentInsts()) > 0 {
-			agentMenu()
+			fmt.Println("usage: sixray [menu|serve|init|node|update|install-xray|update-xray|port-free|uninstall|version]")
 			return
 		}
 		runMenu(dir)
-	case "ipsiphon-stage": // dry run of the HideRoute download + patch (ipsiphon_wg.go)
-		if len(os.Args) < 3 {
-			fmt.Println("usage: xray-one ipsiphon-stage <empty dir>")
-			os.Exit(2)
-		}
-		hrStageCLI(os.Args[2])
-	case "detect":
-		c := DetectCore()
-		fmt.Printf("installed=%v version=%s service=%s config=%s api=%s\n", c.Installed, c.Version, c.Active, c.ConfigPath, c.APIAddr)
-	case "install-xray":
-		coreInstallCLI("")
+	case "node":
+		nodeMain(os.Args[2:])
+	case "psiphon":
+		// one country exit on a node (run by sixray-psiphon@XX.service)
+		psiphonMain(os.Args[2:])
 	case "update":
 		if err := selfUpdate(); err != nil {
 			fmt.Println("Update failed:", err)
 			os.Exit(1)
 		}
-	case "agent":
-		agentMain(os.Args[2:])
-	case "uninstall":
-		// a middle server has no panel: remove the tunnel side instead
-		if _, err := os.Stat(filepath.Join(dir, "panel.json")); err != nil && (len(agentInsts()) > 0 || agentLeftovers()) {
-			agentPurge(len(os.Args) > 2 && (os.Args[2] == "-y" || os.Args[2] == "--yes"))
-			return
+	case "update-xray", "install-xray":
+		o := xrayInstallOpts{}
+		args := os.Args[2:]
+		for i := 0; i < len(args); i++ {
+			switch a := args[i]; {
+			case a == "--url" && i+1 < len(args):
+				i++
+				o.URL = args[i]
+			case strings.HasPrefix(a, "--url="):
+				o.URL = strings.TrimPrefix(a, "--url=")
+			case a == "--keep":
+				o.Keep = true
+			case strings.HasPrefix(a, "-"):
+				fmt.Println("usage: sixray install-xray [VERSION] [--url ZIP_URL_OR_PATH] [--keep]")
+				os.Exit(2)
+			default:
+				o.Version = a
+			}
 		}
-		uninstall(dir)
-	case "backup":
-		f := ""
-		if len(os.Args) > 2 {
-			f = os.Args[2]
-		}
-		if err := cliBackup(dir, f); err != nil {
-			fmt.Println("Backup failed:", err)
+		if err := installOwnXray(dir, o, os.Stdout); err != nil {
+			fmt.Println("Xray install failed:", err)
 			os.Exit(1)
 		}
-	case "restore":
+	case "port-free":
 		if len(os.Args) < 3 {
-			fmt.Println("usage: xray-one restore FILE")
+			fmt.Println("usage: sixray port-free PORT")
 			os.Exit(2)
 		}
-		if err := cliRestore(dir, os.Args[2]); err != nil {
-			fmt.Println("Restore failed:", err)
+		p, _ := strconv.Atoi(os.Args[2])
+		if portFree(p) {
+			fmt.Println("free")
+			return
+		}
+		fmt.Println("busy")
+		os.Exit(1)
+	case "gen-config":
+		st, err := OpenStore(dir)
+		if err != nil {
+			fmt.Println(err)
 			os.Exit(1)
 		}
-	case "rescue":
-		rescueMenu(dir)
-	case "debug":
-		f := ""
-		if len(os.Args) > 2 {
-			f = os.Args[2]
-		}
-		if err := cliDebug(dir, f); err != nil {
-			fmt.Println("Debug file failed:", err)
-			os.Exit(1)
-		}
+		s, _ := st.Get()
+		os.Stdout.Write(mustJSON(BuildIranConfig(s)))
+		fmt.Println()
+	case "uninstall":
+		uninstall(dir)
 	case "version", "-v", "--version":
-		fmt.Println("XRay One", version)
+		fmt.Println("SixRay", version)
 	default:
-		fmt.Println("usage: xray-one [menu|serve|update|install-xray|backup [FILE]|restore FILE|rescue|debug [FILE]|uninstall|detect|version]\n       on a middle server: xray-one [menu|uninstall [-y]|agent status|debug [FILE]]")
+		fmt.Println("usage: sixray [menu|serve|init|node|update|install-xray|update-xray|port-free|uninstall|version]")
+		os.Exit(2)
 	}
 }
 
@@ -106,82 +113,116 @@ func serve(dir string) {
 	if err != nil {
 		log.Fatal(err)
 	}
-	if app.store.Cfg.User == "" {
-		log.Fatal("no login configured yet: run `xray-one` first")
+	if app.cfg.User == "" || app.cfg.Port == 0 {
+		log.Fatal("not initialised yet: run `sixray init`")
 	}
-	go app.Enforce()
-	go app.certSyncLoop()
-	go app.revLoop()
-	go app.carrierLoop()
-	go app.udpGuardLoop()
-	go app.warpWatchLoop()
-	go app.sniLoop()
+	if xrayBin() == "" {
+		// the installer could not get Xray: try once more in the background
+		go func() {
+			if err := installOwnXray(dir, xrayInstallOpts{}, log.Writer()); err != nil {
+				log.Printf("SixRay Xray install: %v", err)
+				return
+			}
+			if st, _ := app.store.Get(); len(st.Inbounds) > 0 || len(st.Nodes) > 0 {
+				if err := app.applyIran(); err != nil {
+					log.Printf("xray config: %v", err)
+				}
+			}
+		}()
+	} else if st, _ := app.store.Get(); len(st.Inbounds) > 0 || len(st.Nodes) > 0 {
+		go func() {
+			if err := app.applyIran(); err != nil {
+				log.Printf("xray config: %v", err)
+			}
+		}()
+	}
+	go app.statsLoop()
 	go app.smNodeLoop()
-	go xrayCheckLoop()
-	app.graceLater()
-	go app.tunnelsOnStart()
-	speeds.open(dir)
-	go app.traffic.loop()
-	app.subListenApply()
-	cfg := app.store.Cfg
-	srv := &http.Server{Addr: cfg.Listen, ReadHeaderTimeout: 10 * time.Second}
+	startSampler(dir)
+	// 0.2.0/0.2.1 cached warp-plus here for the nodes; not used any more
+	if old, _ := filepath.Glob(filepath.Join(dir, "cache", "warp-plus-*")); len(old) > 0 {
+		for _, p := range old {
+			os.RemoveAll(p)
+		}
+	}
+	go app.pollLoop()
+	// IPv4 + IPv6; the panel can release it for a Let's Encrypt check on
+	// its own port (since 0.2.1)
+	ln, err := newReleasableListener(app.cfg.Port)
+	if err != nil {
+		log.Fatal(err)
+	}
+	installPanelRelease(ln)
+	srv := &http.Server{ReadHeaderTimeout: 10 * time.Second}
+	cfg := app.cfg
 	if cfg.CertFile != "" && cfg.KeyFile != "" {
 		if _, err := os.Stat(cfg.CertFile); err == nil {
 			r := &certReloader{certFile: cfg.CertFile, keyFile: cfg.KeyFile}
 			srv.TLSConfig = &tls.Config{GetCertificate: r.Get, MinVersion: tls.VersionTLS12}
 			app.tls = true
 			if cfg.Managed && cfg.Domain != "" {
-				go app.renewLoop(dir)
+				go app.renewLoop()
 			}
+			go app.certSyncLoop()
 			srv.Handler = app.Routes()
-			log.Printf("XRay One %s on %s", version, app.PanelURL())
-			log.Fatal(srv.ListenAndServeTLS("", ""))
+			log.Printf("SixRay %s on %s", version, app.panelURL())
+			log.Fatal(ln.serve(func(l net.Listener) error { return srv.ServeTLS(l, "", "") }))
 		}
 		log.Printf("certificate %s not found, serving plain HTTP", cfg.CertFile)
 	}
 	srv.Handler = app.Routes()
-	log.Printf("XRay One %s on %s", version, app.PanelURL())
-	log.Fatal(srv.ListenAndServe())
+	log.Printf("SixRay %s on %s", version, app.panelURL())
+	log.Fatal(ln.serve(srv.Serve))
 }
 
-// renewLoop renews a certificate XRay One issued itself, 30 days before expiry.
-func (a *App) renewLoop(dir string) {
+// renewLoop renews a certificate SixRay issued itself, 30 days before
+// expiry, with the same steps as the menu (port 80 holder stopped and
+// always started again); after a failure it tries again in 6 hours.
+func (a *App) renewLoop() {
 	for {
 		time.Sleep(time.Minute)
-		cfg := a.store.Cfg
-		if exp, _, err := certExpiry(cfg.CertFile); err == nil && time.Until(exp) < 30*24*time.Hour {
-			if back, err := pauseWeb80(log.Printf); err != nil {
+		if exp, _, err := certExpiry(a.cfg.CertFile); err == nil && time.Until(exp) < 30*24*time.Hour {
+			log.Printf("renewing the certificate of %s (expires %s)", a.cfg.Domain, exp.Format("2006-01-02"))
+			if _, _, err := ObtainCert(a.dir, a.cfg.Domain, a.cfg.AcmeEmail, func(f string, x ...any) { log.Printf("acme: "+f, x...) }); err != nil {
 				log.Printf("certificate renewal failed: %v", err)
-			} else {
-				if _, _, err := ObtainCert(dir, cfg.Domain, cfg.AcmeEmail, log.Printf); err != nil {
-					log.Printf("certificate renewal failed: %v", err)
-				}
-				back()
+				time.Sleep(6 * time.Hour) // try again sooner than the normal 12 h
+				continue
 			}
 		}
 		time.Sleep(12 * time.Hour)
 	}
 }
 
-func (a *App) PanelURL() string {
-	c := a.store.Cfg
-	scheme := "http"
-	if a.tls || (c.CertFile != "" && c.KeyFile != "") {
-		scheme = "https"
+// certSyncLoop keeps the copy xray reads (/etc/sixray/certs/<domain>) in
+// step with the panel's certificate (e.g. after certbot renews it).
+func (a *App) certSyncLoop() {
+	for {
+		time.Sleep(2 * time.Minute)
+		st, err := a.store.Get()
+		if err != nil {
+			continue
+		}
+		uses := false
+		for _, ib := range st.Inbounds {
+			if ib.Security == "tls" {
+				uses = true
+			}
+		}
+		if !uses || a.cfg.Domain == "" {
+			time.Sleep(time.Hour)
+			continue
+		}
+		cf, _, _ := shareCert(a.dir, a.cfg.Domain, a.cfg.CertFile, a.cfg.KeyFile)
+		if cf != "" && cf != a.cfg.CertFile {
+			old, _ := os.ReadFile(cf + ".loaded")
+			cur, _ := os.ReadFile(cf)
+			if string(old) != string(cur) {
+				_ = os.WriteFile(cf+".loaded", cur, 0o600)
+				if len(old) > 0 {
+					_ = restartAndCheck(iranXrayUnit)
+				}
+			}
+		}
+		time.Sleep(6 * time.Hour)
 	}
-	host := c.Domain
-	if host == "" {
-		host = c.PublicHost
-	}
-	if host == "" {
-		host = "SERVER_IP"
-	}
-	return scheme + "://" + host + portOf(c.Listen) + c.BasePath
-}
-
-func portOf(listen string) string {
-	if i := strings.LastIndex(listen, ":"); i >= 0 {
-		return listen[i:]
-	}
-	return ""
 }
