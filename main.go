@@ -115,6 +115,7 @@ func serve(dir string) {
 	go app.carrierLoop()
 	go app.udpGuardLoop()
 	go app.warpWatchLoop()
+	go app.ipLimitLoop()
 	go app.sniLoop()
 	go app.smNodeLoop()
 	go xrayCheckLoop()

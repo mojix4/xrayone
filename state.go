@@ -36,6 +36,8 @@ type ClientMeta struct {
 	ResetAt   int64   `json:"resetAt,omitempty"`   // next monthly reset (0 = starts at first use)
 	// ipsiphon_users.go: one extra config per country exit that is on
 	CountryExits bool `json:"countryExits,omitempty"`
+	// iplimit.go: most distinct IPs online at once (0 = unlimited)
+	MaxIPs int `json:"maxIPs,omitempty"`
 }
 
 type PanelConfig struct {

@@ -1115,6 +1115,14 @@ function ibLabel(id) {
   const x = userData.inbounds.find((i) => i.id === id);
   return x ? `${x.tag || x.id} · ${x.protocol}${x.network ? "/" + x.network : ""} · :${x.port}` : id;
 }
+// IPs online now vs the client's limit (iplimit.go)
+function ipPill(u) {
+  if (!u.maxIPs && !(u.ipsLive && u.ipsOnline)) return "";
+  const n = u.ipsOnline || 0, full = u.maxIPs && (n >= u.maxIPs || u.ipsBlocked);
+  const txt = u.maxIPs ? `${t("ipsOnline")} ${n}/${u.maxIPs}` : `${t("ipsOnline")} ${n}`;
+  const bl = u.ipsBlocked ? ` · ${u.ipsBlocked} ${t("ipsBlocked")}` : "";
+  return `<span dir="auto" class="pill ${full ? "warn" : "gray"}" title="${esc(t("maxIPsH"))}">${txt}${bl}</span>`;
+}
 function renderUsers() {
   const d = userData; if (!d) return;
   if (!d.clients.length && !(d.clFolders || []).length) { $("#userList").innerHTML = `<div class="card empty">${t("noUsers")}</div>`; return; }
@@ -1128,7 +1136,8 @@ function renderUsers() {
           <span dir="auto" class="pill gray">${fmtBytes(used)} / ${u.limitBytes ? fmtBytes(u.limitBytes) : t("unlimited")}</span>
           <span dir="auto" class="pill gray">${u.inbounds.length ? u.inbounds.length + " " + t("ibCount") : t("noInboundsYet")}</span>
           ${u.startDays ? `<span dir="auto" class="pill gray">${u.startDays} ${t("daysLeft")} · ${t("waitFirst")}</span>` : ""}
-          ${u.monthly && u.resetAt ? `<span dir="auto" class="pill gray">${t("resetOn").replace("{date}", new Date(u.resetAt * 1000).toLocaleDateString())}</span>` : ""}</div>
+          ${u.monthly && u.resetAt ? `<span dir="auto" class="pill gray">${t("resetOn").replace("{date}", new Date(u.resetAt * 1000).toLocaleDateString())}</span>` : ""}
+          ${ipPill(u)}</div>
         <div class="actions">
           <button class="btn small primary" data-u="edit" data-i="${i}">${t("editUser")}</button>
           <button class="btn small" data-u="qr" data-i="${i}">QR</button>
@@ -1175,6 +1184,7 @@ function openUser(u) {
     <label>${isNew ? t("limitGB") : t("setLimit")}<input name="limitGB" type="number" min="0" step="0.5" ${isNew ? 'value="0"' : `placeholder="${t("limitGB")}"`}></label>
     <label class="chk"><input type="checkbox" name="monthly" ${u && u.monthly ? "checked" : ""}> ${t("monthly")}</label>
     <label class="chk"><input type="checkbox" name="countryExits" ${u && u.countryExits ? "checked" : ""}> ${t("cxT")} ${qm("cxH")}</label>
+    <label>${t("maxIPs")} ${qm("maxIPsH")}<input name="maxIPs" type="number" min="0" max="1000" step="1" value="${u ? u.maxIPs || 0 : 0}"></label>
   </form>
   ${isNew ? "" : `<div class="udaily"><div class="muted small">${t("dailyUse")} <span id="usDayTot" dir="ltr"></span></div><div class="uchart" id="usChart" dir="ltr"></div></div>`}
   <div class="pickhead"><label>${t("pickInbounds")}</label>${boxes ? `<span><button type="button" class="btn small" id="usAll">${t("selAll")}</button> <button type="button" class="btn small" id="usNone">${t("selNone")}</button></span>` : ""}</div>
@@ -1190,8 +1200,9 @@ function openUser(u) {
     const inbounds = [...$("#usIbs").querySelectorAll("input[data-ib]:checked")].map((x) => x.dataset.ib);
     const follow = [...$("#usIbs").querySelectorAll("input[data-follow]:checked")].map((x) => x.dataset.follow);
     const fromFirstUse = !!d.fromFirstUse, monthly = !!d.monthly, countryExits = !!d.countryExits;
-    if (isNew) return { email: d.email.trim(), expiryDays: +d.expiryDays, limitGB: +d.limitGB, fromFirstUse, monthly, countryExits, inbounds, follow, folder: d.folder || "" };
-    const body = { email: (d.email || "").trim() || u.email, inbounds, follow, folder: d.folder || "", setInbounds: true, enable: !!u.disabled, fromFirstUse, monthly, countryExits, ...extra };
+    const maxIPs = Math.max(0, Math.floor(+d.maxIPs || 0));
+    if (isNew) return { email: d.email.trim(), expiryDays: +d.expiryDays, limitGB: +d.limitGB, fromFirstUse, monthly, countryExits, maxIPs, inbounds, follow, folder: d.folder || "" };
+    const body = { email: (d.email || "").trim() || u.email, inbounds, follow, folder: d.folder || "", setInbounds: true, enable: !!u.disabled, fromFirstUse, monthly, countryExits, maxIPs, ...extra };
     if (d.expiryDays !== "") { body.setExpiry = true; body.expiryDays = +d.expiryDays; }
     if (d.limitGB !== "") { body.setLimit = true; body.limitGB = +d.limitGB; }
     return body;

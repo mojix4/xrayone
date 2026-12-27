@@ -685,5 +685,9 @@
  "panel.ddAddrHint": "Empty = this server's public IPv4. A domain also works, but it must point straight at this server (not a CDN).",
  "panel.ddPort": "Download port",
  "panel.ddPortHint": "Empty = the inbound's own port.",
- "panel.ddNoUfw": "UFW is not active here: if another firewall runs, open the port yourself."
+ "panel.ddNoUfw": "UFW is not active here: if another firewall runs, open the port yourself.",
+ "panel.maxIPs": "Max IPs at once",
+ "panel.maxIPsH": "How many different IPs (devices / networks) this client may use at the same time. 0 = unlimited. The IPs that connected first keep working; a newer extra IP is blocked within about 5-15 seconds and is let in again once one of the allowed IPs has been gone for about a minute. Several devices behind one network (NAT) count as one IP; IPv6 counts per /64. Clients that come through a middle server / relay all show that server's IP.",
+ "panel.ipsOnline": "IPs",
+ "panel.ipsBlocked": "blocked"
 }

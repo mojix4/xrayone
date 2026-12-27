@@ -14,6 +14,11 @@ import (
 type userView struct {
 	ClientMeta
 	Inbounds []string `json:"inbounds"`
+	// iplimit.go: distinct IPs online now (allowed ones for a limited
+	// client), IPs blocked now, and whether Xray reports online IPs at all
+	IPsOnline  int  `json:"ipsOnline"`
+	IPsBlocked int  `json:"ipsBlocked"`
+	IPsLive    bool `json:"ipsLive"`
 }
 
 type userInbound struct {
@@ -75,6 +80,9 @@ func (a *App) handleUsers(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Email < out[j].Email })
+	for i := range out {
+		out[i].IPsOnline, out[i].IPsBlocked, out[i].IPsLive = iplView(out[i].Email)
+	}
 	writeJSONResp(w, 200, map[string]any{"clients": out, "inbounds": ibs, "inFolders": inF, "clFolders": clF})
 }
 
@@ -221,6 +229,11 @@ func (a *App) handleAddUser(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, err)
 		return
 	}
+	if err := a.iplEnsure(); err != nil {
+		fail(w, 400, err)
+		return
+	}
+	iplPoke()
 	writeJSONResp(w, 200, map[string]bool{"ok": true})
 }
 
@@ -257,6 +270,11 @@ func (a *App) handleEditUser(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if err := a.iplEnsure(); err != nil {
+		fail(w, 400, err)
+		return
+	}
+	iplPoke()
 	writeJSONResp(w, 200, map[string]bool{"ok": true})
 }
 
@@ -272,6 +290,7 @@ func (a *App) handleDelUser(w http.ResponseWriter, r *http.Request) {
 	}
 	a.store.Forget(email)
 	a.usage.forget(email)
+	iplPoke()
 	writeJSONResp(w, 200, map[string]bool{"ok": true})
 }
 
