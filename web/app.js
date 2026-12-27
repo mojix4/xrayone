@@ -1108,7 +1108,8 @@ $("#delSelBtn").onclick = guard(async () => {
 // ---------- clients tab ----------
 let userData = null;
 async function loadUsers() {
-  try { userData = await api("GET", "api/users"); } catch (e) { $("#userList").innerHTML = `<div class="card empty">${esc(e.message)}</div>`; return; }
+  const tp = loadSubTpls().catch(() => {});
+  try { userData = await api("GET", "api/users"); await tp; } catch (e) { $("#userList").innerHTML = `<div class="card empty">${esc(e.message)}</div>`; return; }
   renderUsers();
 }
 function ibLabel(id) {
@@ -1185,6 +1186,7 @@ function openUser(u) {
     <label class="chk"><input type="checkbox" name="monthly" ${u && u.monthly ? "checked" : ""}> ${t("monthly")}</label>
     <label class="chk"><input type="checkbox" name="countryExits" ${u && u.countryExits ? "checked" : ""}> ${t("cxT")} ${qm("cxH")}</label>
     <label>${t("maxIPs")} ${qm("maxIPsH")}<input name="maxIPs" type="number" min="0" max="1000" step="1" value="${u ? u.maxIPs || 0 : 0}"></label>
+    <label>${t("subTmpl")} ${qm("subTmplH")}<select name="subTemplate">${subTplOpts(u ? u.subTemplate || "" : "", true)}</select></label>
   </form>
   ${isNew ? "" : `<div class="udaily"><div class="muted small">${t("dailyUse")} <span id="usDayTot" dir="ltr"></span></div><div class="uchart" id="usChart" dir="ltr"></div></div>`}
   <div class="pickhead"><label>${t("pickInbounds")}</label>${boxes ? `<span><button type="button" class="btn small" id="usAll">${t("selAll")}</button> <button type="button" class="btn small" id="usNone">${t("selNone")}</button></span>` : ""}</div>
@@ -1201,8 +1203,9 @@ function openUser(u) {
     const follow = [...$("#usIbs").querySelectorAll("input[data-follow]:checked")].map((x) => x.dataset.follow);
     const fromFirstUse = !!d.fromFirstUse, monthly = !!d.monthly, countryExits = !!d.countryExits;
     const maxIPs = Math.max(0, Math.floor(+d.maxIPs || 0));
-    if (isNew) return { email: d.email.trim(), expiryDays: +d.expiryDays, limitGB: +d.limitGB, fromFirstUse, monthly, countryExits, maxIPs, inbounds, follow, folder: d.folder || "" };
-    const body = { email: (d.email || "").trim() || u.email, inbounds, follow, folder: d.folder || "", setInbounds: true, enable: !!u.disabled, fromFirstUse, monthly, countryExits, maxIPs, ...extra };
+    const subTemplate = d.subTemplate || "";
+    if (isNew) return { email: d.email.trim(), expiryDays: +d.expiryDays, limitGB: +d.limitGB, fromFirstUse, monthly, countryExits, maxIPs, subTemplate, inbounds, follow, folder: d.folder || "" };
+    const body = { email: (d.email || "").trim() || u.email, inbounds, follow, folder: d.folder || "", setInbounds: true, enable: !!u.disabled, fromFirstUse, monthly, countryExits, maxIPs, subTemplate, ...extra };
     if (d.expiryDays !== "") { body.setExpiry = true; body.expiryDays = +d.expiryDays; }
     if (d.limitGB !== "") { body.setLimit = true; body.limitGB = +d.limitGB; }
     return body;
@@ -1357,8 +1360,9 @@ async function loadSettings() {
   f.publicHost.value = s.publicHost || ""; f.subBase.value = s.subBase || "";
   f.subExtra.value = (s.subExtra || "").split(",").filter(Boolean).join("\n"); f.subListen.value = s.subListen || "";
   $("#subCFOnly").checked = s.subCFOnly === "true";
-  $("#subTheme").innerHTML = XO_PALS.map(([k]) => `<option value="${k === "classic" ? "" : k}">${esc(t("thP_" + k))}</option>`).join("");
-  $("#subTheme").value = s.subTheme || "";
+  f.subSupport.value = s.subSupport || "";
+  renderSubTpls(s.subTheme || ""); // at once (cached list), again once the list is fresh
+  await loadSubTpls().then(() => renderSubTpls(s.subTheme || "")).catch(() => {});
   const auto = (s.subAuto || "").split(",").filter(Boolean);
   $("#subAutoBox").textContent = auto.length ? t("subAuto") + " " + auto.join(" · ") : "";
   $("#liveOpt").checked = s.liveDetail !== "false";
@@ -1370,6 +1374,46 @@ async function loadSettings() {
   const list = await api("GET", "api/backups");
   $("#backupList").innerHTML = list.length ? list.map((n) => `<div class="item"><span title="${esc(n)}">${bkTime(n)}</span><button class="btn small" data-restore="${esc(n)}">${t("restore")}</button></div>`).join("") : `<p class="muted">—</p>`;
 }
+// custom subscription page templates (subtemplates.go)
+let subTpls = [];
+async function loadSubTpls() { subTpls = (await api("GET", "api/subtemplates")).custom || []; return subTpls; }
+// options of a page selector: the built-in pages, then the uploaded ones;
+// forUser adds "Default" (follow the global setting) and names classic "classic"
+function subTplOpts(cur, forUser) {
+  const b = XO_PALS.map(([k]) => [forUser || k !== "classic" ? k : "", t("thP_" + k)]);
+  const all = [...(forUser ? [["", t("stplDefault")]] : []), ...b, ...subTpls.map((x) => [x.id, "📄 " + x.name])];
+  return all.map(([v, n]) => `<option value="${esc(v)}"${v === cur ? " selected" : ""}>${esc(n)}</option>`).join("");
+}
+function renderSubTpls(cur) {
+  const sel = $("#subTheme");
+  sel.innerHTML = subTplOpts(cur, false);
+  // a custom template the list has not loaded yet keeps its value
+  if (cur && ![...sel.options].some((o) => o.value === cur)) sel.insertAdjacentHTML("beforeend", `<option value="${esc(cur)}">📄 …</option>`);
+  sel.value = cur;
+  $("#stplName").placeholder = t("stplName");
+  $("#stplList").innerHTML = subTpls.length ? subTpls.map((x) => `<div class="item"><span dir="auto">📄 <b>${esc(x.name)}</b> <small class="muted" dir="ltr">${Math.ceil(x.size / 1024)} KB</small></span>
+    <span><a class="btn small ghost" target="_blank" rel="noopener" href="api/subtemplates/preview?id=${encodeURIComponent(x.id)}">${t("stplPreview")}</a>
+    <a class="btn small ghost" href="api/subtemplates/file?id=${encodeURIComponent(x.id)}">${t("stplDl")}</a>
+    <button type="button" class="btn small danger" data-stdel="${esc(x.id)}">${t("del")}</button></span></div>`).join("") : `<p class="muted small">${t("stplNone")}</p>`;
+}
+$("#stplAdd").addEventListener("click", guard(async () => {
+  const name = $("#stplName").value.trim(), file = $("#stplFile").files[0];
+  if (!name || !file) { toast(t("stplNeed")); return; }
+  if (file.size > 512 * 1024) { toast(t("stplBig")); return; }
+  const html = await file.text();
+  await api("POST", "api/subtemplates", { name, html });
+  $("#stplName").value = ""; $("#stplFile").value = "";
+  await loadSubTpls(); renderSubTpls($("#subTheme").value); toast(t("saved"));
+}));
+$("#stplList").addEventListener("click", guard(async (e) => {
+  const b = e.target.closest("[data-stdel]"); if (!b) return;
+  if (!confirm(t("stplDelAsk"))) return;
+  const cur = $("#subTheme").value;
+  const r = await api("POST", "api/subtemplates/delete", { id: b.dataset.stdel });
+  await loadSubTpls(); await refreshStatus();
+  renderSubTpls(cur === b.dataset.stdel ? "" : cur);
+  toast(t("done") + (r.reset && r.reset.length ? " · " + t("stplReset").replace("{n}", r.reset.length) : ""));
+}));
 $("#settingsForm").addEventListener("submit", guard(async (e) => {
   e.preventDefault();
   const d = Object.fromEntries(new FormData(e.target));

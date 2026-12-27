@@ -205,6 +205,11 @@ func (a *App) Routes() http.Handler {
 	mux.HandleFunc("POST /api/backups/restore", a.api(a.handleRestore))
 	mux.HandleFunc("POST /api/settings", a.api(a.handleSettings))
 	mux.HandleFunc("POST /api/settings/live", a.api(a.handleLiveSetting))
+	mux.HandleFunc("GET /api/subtemplates", a.api(a.handleSubTmplList))
+	mux.HandleFunc("POST /api/subtemplates", a.api(a.handleSubTmplAdd))
+	mux.HandleFunc("POST /api/subtemplates/delete", a.api(a.handleSubTmplDel))
+	mux.HandleFunc("GET /api/subtemplates/file", a.api(a.handleSubTmplFile))
+	mux.HandleFunc("GET /api/subtemplates/preview", a.api(a.handleSubTmplPreview))
 	mux.HandleFunc("GET /api/net/bbr", a.api(a.handleBBR))
 	mux.HandleFunc("POST /api/net/bbr", a.api(a.handleBBR))
 	mux.HandleFunc("GET /api/udpguard", a.api(a.handleUDPGuard))
@@ -332,7 +337,7 @@ func (a *App) handleStatus(w http.ResponseWriter, r *http.Request) {
 	cfg := a.store.Cfg
 	writeJSONResp(w, 200, map[string]any{
 		"core": DetectCore(), "version": version, "job": a.job.Snapshot(),
-		"settings": map[string]string{"publicHost": cfg.PublicHost, "subBase": cfg.SubBase, "subExtra": cfg.SubExtra, "subListen": cfg.SubListen, "subCFOnly": strconv.FormatBool(cfg.SubCFOnly), "subTheme": cfg.SubTheme, "subMirrors": strings.Join(a.subMirrors(), ","), "subAuto": strings.Join(a.subAuto(), ","), "liveDetail": strconv.FormatBool(!cfg.LiveOff), "domain": cfg.Domain, "listen": cfg.Listen, "panelURL": a.PanelURL()},
+		"settings": map[string]string{"publicHost": cfg.PublicHost, "subBase": cfg.SubBase, "subExtra": cfg.SubExtra, "subListen": cfg.SubListen, "subCFOnly": strconv.FormatBool(cfg.SubCFOnly), "subTheme": cfg.SubTheme, "subSupport": cfg.SubSupport, "subMirrors": strings.Join(a.subMirrors(), ","), "subAuto": strings.Join(a.subAuto(), ","), "liveDetail": strconv.FormatBool(!cfg.LiveOff), "domain": cfg.Domain, "listen": cfg.Listen, "panelURL": a.PanelURL()},
 	})
 }
 
@@ -582,6 +587,8 @@ type clientReq struct {
 	CountryExits *bool `json:"countryExits"`
 	// MaxIPs: most distinct IPs online at once, 0 = unlimited (nil = unchanged)
 	MaxIPs *int `json:"maxIPs"`
+	// SubTemplate: the client's subscription page (nil = unchanged, "" = Default)
+	SubTemplate *string `json:"subTemplate"`
 }
 
 func applyLimits(m *ClientMeta, req clientReq, isNew bool) {
@@ -602,6 +609,9 @@ func applyLimits(m *ClientMeta, req clientReq, isNew bool) {
 	if req.MaxIPs != nil {
 		m.MaxIPs = clampMaxIPs(*req.MaxIPs)
 	}
+	if req.SubTemplate != nil {
+		m.SubTemplate = strings.TrimSpace(*req.SubTemplate)
+	}
 	if isNew || req.SetLimit {
 		m.LimitBytes = int64(req.LimitGB * 1024 * 1024 * 1024)
 	}
@@ -621,6 +631,9 @@ func (a *App) handleAddClient(w http.ResponseWriter, r *http.Request) {
 	}
 	if !reEmail.MatchString(req.Email) {
 		fail(w, 400, errors.New("name may use letters, digits and . _ @ + - only"))
+		return
+	}
+	if a.badSubChoice(w, req.SubTemplate) {
 		return
 	}
 	err := a.cfg.Mutate(func(root *OMap) error {
@@ -701,6 +714,9 @@ func (a *App) handleUpdateClient(w http.ResponseWriter, r *http.Request) {
 	var req clientReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		fail(w, 400, err)
+		return
+	}
+	if a.badSubChoice(w, req.SubTemplate) {
 		return
 	}
 	a.store.Update(req.Email, func(m *ClientMeta) { applyLimits(m, req, false) })
@@ -815,6 +831,7 @@ func (a *App) handleSettings(w http.ResponseWriter, r *http.Request) {
 		SubExtra, SubListen *string
 		SubCFOnly           *bool
 		SubTheme            *string
+		SubSupport          *string
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	if body.SubExtra != nil {
@@ -859,11 +876,21 @@ func (a *App) handleSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.SubTheme != nil {
 		th := strings.TrimSpace(*body.SubTheme)
-		if th != "" && !subThemes[th] {
+		if th != "" && !subThemes[th] && !(subTmplIDRe.MatchString(th) && a.store.subTmplKnown(th)) {
 			fail(w, 400, fmt.Errorf("unknown theme %q", th))
 			return
 		}
 		a.store.Cfg.SubTheme = th
+	}
+	if body.SubSupport != nil {
+		su := strings.TrimSpace(*body.SubSupport)
+		if su != "" {
+			if u, err := url.Parse(su); err != nil || (u.Scheme != "https" && u.Scheme != "http" && u.Scheme != "tg" && u.Scheme != "mailto") || (u.Host == "" && u.Opaque == "" && u.Scheme != "tg") {
+				fail(w, 400, fmt.Errorf("not a link: %s (example https://t.me/support)", su))
+				return
+			}
+		}
+		a.store.Cfg.SubSupport = su
 	}
 	if restart {
 		defer a.subListenApply()

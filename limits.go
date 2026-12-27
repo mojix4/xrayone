@@ -34,6 +34,7 @@ func firstUse(m *ClientMeta, now time.Time) bool {
 	if m.StartDays > 0 {
 		m.ExpiryUnix = now.Add(time.Duration(m.StartDays * 24 * float64(time.Hour))).Unix()
 		m.StartDays = 0
+		m.Started = now.Unix()
 		changed = true
 	}
 	if m.Monthly && m.ResetAt == 0 {

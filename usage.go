@@ -19,9 +19,12 @@ import (
 const usageKeepDays = 62
 
 type usageLog struct {
-	mu    sync.Mutex
-	path  string
-	Days  map[string]map[string][2]int64 `json:"days"` // email -> "2006-01-02" -> up, down
+	mu   sync.Mutex
+	path string
+	Days map[string]map[string][2]int64 `json:"days"` // email -> "2006-01-02" -> up, down
+	// Hours: the same per hour ("2006-01-02T15"), last 48 hours, for the
+	// 24-hour chart of custom subscription pages (subtemplates.go)
+	Hours map[string]map[string][2]int64 `json:"hours,omitempty"`
 	dirty bool
 	saved time.Time
 }
@@ -33,6 +36,9 @@ func openUsageLog(dir string) *usageLog {
 		if u.Days == nil {
 			u.Days = map[string]map[string][2]int64{}
 		}
+	}
+	if u.Hours == nil {
+		u.Hours = map[string]map[string][2]int64{}
 	}
 	return u
 }
@@ -61,6 +67,27 @@ func (u *usageLog) add(email string, up, down int64, now time.Time) {
 			}
 		}
 	}
+	if u.Hours == nil {
+		u.Hours = map[string]map[string][2]int64{}
+	}
+	hr := now.Format("2006-01-02T15")
+	hm := u.Hours[email]
+	if hm == nil {
+		hm = map[string][2]int64{}
+		u.Hours[email] = hm
+	}
+	hv, hhad := hm[hr]
+	hv[0] += up
+	hv[1] += down
+	hm[hr] = hv
+	if !hhad {
+		cut := now.Add(-48 * time.Hour).Format("2006-01-02T15")
+		for k := range hm {
+			if k < cut {
+				delete(hm, k)
+			}
+		}
+	}
 	u.dirty = true
 }
 
@@ -75,6 +102,11 @@ func (u *usageLog) rename(from, to string) {
 		delete(u.Days, from)
 		u.dirty = true
 	}
+	if m, ok := u.Hours[from]; ok {
+		u.Hours[to] = m
+		delete(u.Hours, from)
+		u.dirty = true
+	}
 }
 
 func (u *usageLog) forget(email string) {
@@ -85,6 +117,10 @@ func (u *usageLog) forget(email string) {
 	defer u.mu.Unlock()
 	if _, ok := u.Days[email]; ok {
 		delete(u.Days, email)
+		u.dirty = true
+	}
+	if _, ok := u.Hours[email]; ok {
+		delete(u.Hours, email)
 		u.dirty = true
 	}
 }
@@ -186,4 +222,38 @@ func (u *usageLog) names() []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// lastHours returns the last n hours (oldest first, the current hour last);
+// Date holds "2006-01-02T15".
+func (u *usageLog) lastHours(email string, n int, now time.Time) []dayUse {
+	out := make([]dayUse, 0, n)
+	if u == nil {
+		return out
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	m := u.Hours[email]
+	for i := n - 1; i >= 0; i-- {
+		h := now.Add(-time.Duration(i) * time.Hour).Format("2006-01-02T15")
+		v := m[h]
+		out = append(out, dayUse{Date: h, Up: v[0], Down: v[1]})
+	}
+	return out
+}
+
+// firstDay is the oldest day with usage ("" if none).
+func (u *usageLog) firstDay(email string) string {
+	if u == nil {
+		return ""
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	first := ""
+	for d, v := range u.Days[email] {
+		if (v[0] != 0 || v[1] != 0) && (first == "" || d < first) {
+			first = d
+		}
+	}
+	return first
 }

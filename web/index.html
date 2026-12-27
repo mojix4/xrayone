@@ -172,8 +172,19 @@
           <label class="inrow"><input type="checkbox" id="subCFOnly"> <span data-t="subCFOnly"></span></label>
           <p data-hint="subListenHint"></p>
           <label><span data-t="subTheme"></span><select name="subTheme" id="subTheme"></select></label>
+          <label><span data-t="subSupport"></span><input name="subSupport" dir="ltr" placeholder="https://t.me/support"></label>
           <button class="btn primary" data-t="save"></button>
         </form>
+        <div id="stplBox" class="stpl">
+          <h4 data-t="stplT"></h4>
+          <details class="small"><summary data-t="stplHow"></summary><p class="muted small" data-t="stplH" dir="auto" style="white-space:pre-wrap"></p></details>
+          <div id="stplList" class="list"></div>
+          <div class="inrow" style="flex-wrap:wrap;gap:.4rem">
+            <input id="stplName" maxlength="64" style="max-width:12rem">
+            <input type="file" id="stplFile" accept=".html,.htm,text/html">
+            <button type="button" class="btn small primary" id="stplAdd" data-t="stplAdd"></button>
+          </div>
+        </div>
         <p data-hint="sslHint"></p>
       </div>
       <div class="card">
