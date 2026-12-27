@@ -235,6 +235,7 @@ func (s *ConfigStore) Mutate(fn func(root *OMap) error) error {
 		return err
 	}
 	ipsHook(root) // ipsiphon parts follow the current state (ipsiphon.go)
+	iplHook(root) // per-client IP limits (iplimit.go)
 	out := EncodeIndent(root)
 	if bytes.Equal(out, orig) {
 		return nil
@@ -255,7 +256,9 @@ func (s *ConfigStore) Mutate(fn func(root *OMap) error) error {
 	} else if _, ok := planHotInbounds(orig, root); ok {
 		log.Printf("live inbound change failed, restarting xray: %v", err)
 	}
-	return restartOrRollback(core, orig)
+	err = restartOrRollback(core, orig)
+	coreRestarted() // run-time routing rules (iplimit.go) are gone: put them back
+	return err
 }
 
 func (s *ConfigStore) RestoreRaw(data []byte) error {
@@ -276,7 +279,9 @@ func (s *ConfigStore) RestoreRaw(data []byte) error {
 		_ = restoreConfig(core.ConfigPath, orig)
 		return fmt.Errorf("xray rejected this backup: %v", err)
 	}
-	return restartOrRollback(core, orig)
+	err := restartOrRollback(core, orig)
+	coreRestarted()
+	return err
 }
 
 func (s *ConfigStore) backup(data []byte) error {

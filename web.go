@@ -46,6 +46,8 @@ func NewApp(dir string) (*App, error) {
 	a := &App{store: st, traffic: openTrafficLog(dir), usage: openUsageLog(dir), cfg: &ConfigStore{backupDir: filepath.Join(dir, "backups")}, job: &Job{},
 		sess: map[string]time.Time{}, fails: map[string][]time.Time{}}
 	ipsHook = a.ipsWrite // ipsiphon parts follow the state on every config write
+	iplHook = a.iplWrite // IP limits need online stats + their blackhole
+	coreRestarted = iplPoke
 	return a, nil
 }
 
@@ -578,6 +580,8 @@ type clientReq struct {
 	Monthly    *bool   `json:"monthly"`      // nil = unchanged
 	// CountryExits: one extra config per enabled country exit (nil = unchanged)
 	CountryExits *bool `json:"countryExits"`
+	// MaxIPs: most distinct IPs online at once, 0 = unlimited (nil = unchanged)
+	MaxIPs *int `json:"maxIPs"`
 }
 
 func applyLimits(m *ClientMeta, req clientReq, isNew bool) {
@@ -594,6 +598,9 @@ func applyLimits(m *ClientMeta, req clientReq, isNew bool) {
 	}
 	if req.CountryExits != nil {
 		m.CountryExits = *req.CountryExits
+	}
+	if req.MaxIPs != nil {
+		m.MaxIPs = clampMaxIPs(*req.MaxIPs)
 	}
 	if isNew || req.SetLimit {
 		m.LimitBytes = int64(req.LimitGB * 1024 * 1024 * 1024)
