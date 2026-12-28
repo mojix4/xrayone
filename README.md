@@ -21,7 +21,7 @@ Run it as root. It installs the panel on a free random port with a secret path a
 - **Middle-server tunnels:** user → middle server → this server. 11 methods (WS, XHTTP, REALITY, Direct, WireGuard, mKCP, Hysteria 2, GRE, FRP, Backhaul, SSH) that rotate when one gets blocked, plus a reverse path, data probe and speed test on every method.
 - **Unblocker:** DNS + SNI proxy for chosen sites, only for activated client IPs.
 - **WARP** for chosen sites or inbounds, **BBR** switch, **Xray install and update** from the panel.
-- **SubMaster node:** pair with [SubMaster](https://github.com/sahand363/submaster) (Settings → SubMaster node) and it can add `sm-` clients on the inbounds you tick, nothing else. This panel connects out, so no port is opened.
+- **SubMaster node:** pair with [SubMaster](https://github.com/sahand363/x1-submaster) (Settings → SubMaster node) and it can add `sm-` clients on the inbounds you tick, nothing else. This panel connects out, so no port is opened.
 - **Backup / move server**, panel rescue, redacted debug file.
 - Live traffic, CPU and RAM charts; themes (Classic, X1, X1 Violet, X1 Mint; light, dark, black); UI in 15 languages.
 

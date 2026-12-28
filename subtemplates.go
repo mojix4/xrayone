@@ -627,9 +627,11 @@ func renderSubTemplate(tpl []byte, d xoSub) []byte {
 	return []byte(boot + doc)
 }
 
-// subTmplCSP: templates may use inline scripts/styles and load fonts or
-// libraries over https; nothing may frame them or post forms elsewhere.
-const subTmplCSP = "default-src 'self' https: data: blob:; script-src 'self' 'unsafe-inline' https:; style-src 'self' 'unsafe-inline' https:; img-src 'self' https: data: blob:; font-src 'self' https: data:; connect-src 'self' https:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+// subTmplCSP: templates may use inline scripts/styles and load styles, fonts
+// and images over https, but scripts and fetch/XHR stay on this server, so a
+// template cannot pull in outside code or quietly send the client's configs
+// away. Nothing may frame them or post forms elsewhere.
+const subTmplCSP = "default-src 'self' data: blob:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https:; img-src 'self' https: data: blob:; font-src 'self' https: data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 
 func (a *App) serveCustomSubPage(w http.ResponseWriter, r *http.Request, m *ClientMeta, links []string, tpl []byte) {
 	out := renderSubTemplate(tpl, a.xoSubFor(r, m, links))

@@ -507,3 +507,16 @@ h2 .hq .qm::after,h3 .hq .qm::after{font-size:.8rem}
 .pvform{margin-top:.6rem}
 .pvgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(13rem,1fr));gap:.35rem .8rem;margin:.4rem 0}
 .pvgrid .pitem small{color:var(--muted)}
+
+/* long tick lists (WARP inbounds): one full-width row, folded, grouped, searchable */
+.form .span-all{grid-column:1/-1}
+.pickbox{border:1px solid var(--line);border-radius:10px;padding:.35rem .8rem}
+.pickbox summary{font-weight:600}
+.pickbar{margin:.4rem 0}
+.pickbar input{max-width:14rem}
+.pickgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:.2rem 1rem;max-height:20rem;overflow:auto;padding:.2rem 0 .4rem}
+.pickgrid h5{grid-column:1/-1;margin:.55rem 0 .1rem;font-size:.78rem;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;border-bottom:1px solid var(--line);padding-bottom:.15rem}
+.pickgrid label.chk{justify-content:flex-start;min-width:0}
+.pickgrid label.chk span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pickgrid label.hidden{display:none}
+.pickbox summary .pill{direction:ltr;unicode-bidi:isolate}

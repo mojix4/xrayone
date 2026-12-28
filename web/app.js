@@ -1469,7 +1469,19 @@ function showWarp(w) {
   f.license.value = ""; f.license.placeholder = w.license ? "••••••" : "";
   const sel = new Set(w.inbounds || []);
   const ready = !!(w.on && w.addr);
-  $("#warpIns").innerHTML = (w.tags || []).map((g) => `<label class="chk"><input type="checkbox" value="${esc(g)}"${sel.has(g) ? " checked" : ""}${ready ? "" : " disabled"}> ${esc(g)}</label>`).join("") || "—";
+  // grouped by protocol, sorted by name; folded, with a count, search, all / none
+  const groups = new Map();
+  for (const g of w.tags || []) {
+    const ib = (state.inbounds || []).find((x) => x.tag === g);
+    const k = (ib && ib.protocol) || g.split(/[-_]/)[0] || "other";
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(g);
+  }
+  const keys = [...groups.keys()].sort((a, b) => (a === "other") - (b === "other") || a.localeCompare(b));
+  $("#warpIns").innerHTML = keys.map((k) => `<h5 dir="ltr">${esc(k)}</h5>` + groups.get(k).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+    .map((g) => `<label class="chk" dir="ltr" title="${esc(g)}"><input type="checkbox" value="${esc(g)}"${sel.has(g) ? " checked" : ""}${ready ? "" : " disabled"}> <span>${esc(g)}</span></label>`).join("")).join("") || "—";
+  $("#warpInsQ").value = "";
+  warpInsCount();
   $("#warpSt").textContent = ready ? t("warpAcct").replace("{addr}", w.addr) : t("warpWait");
   $("#warpRenew").classList.toggle("hidden", !w.addr);
   $("#warpCheck").classList.toggle("hidden", !ready);
@@ -1478,6 +1490,22 @@ function showWarp(w) {
   else if (w.traceErr) { ex.textContent = w.traceErr + (/trace|timeout|deadline|reset|refused|EOF/i.test(w.traceErr) ? " — " + t("warpRetry") : ""); ex.classList.remove("hidden"); }
   else ex.classList.add("hidden");
 }
+function warpInsCount() {
+  const all = $("#warpIns").querySelectorAll("input[type=checkbox]"), on = [...all].filter((x) => x.checked).length;
+  $("#warpInsN").textContent = `${on} / ${all.length}`;
+}
+$("#warpIns").addEventListener("change", warpInsCount);
+$("#warpInsQ").addEventListener("input", () => {
+  const q = $("#warpInsQ").value.trim().toLowerCase();
+  $("#warpIns").querySelectorAll("label").forEach((l) => l.classList.toggle("hidden", !!q && !l.title.toLowerCase().includes(q)));
+  $("#warpIns").querySelectorAll("h5").forEach((h) => {
+    let n = h.nextElementSibling, any = false;
+    while (n && n.tagName === "LABEL") { if (!n.classList.contains("hidden")) any = true; n = n.nextElementSibling; }
+    h.classList.toggle("hidden", !any);
+  });
+});
+for (const [id, v] of [["#warpInsAll", true], ["#warpInsNone", false]])
+  $(id).onclick = () => { $("#warpIns").querySelectorAll("label:not(.hidden) input:not(:disabled)").forEach((x) => (x.checked = v)); warpInsCount(); };
 async function loadWarp(trace) { showWarp(await api("GET", "api/warp" + (trace ? "?trace=1" : ""))); }
 async function saveWarp(renew) {
   const btns = $("#warpForm").querySelectorAll("button"); btns.forEach((b) => (b.disabled = true));
