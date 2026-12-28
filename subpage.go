@@ -202,14 +202,17 @@ func (a *App) subPublicURL(tok string) string {
 }
 
 func (a *App) serveSubPage(w http.ResponseWriter, r *http.Request, m *ClientMeta, links []string) {
+	pal, custom := a.subPageFor(m)
+	if custom != nil {
+		a.serveCustomSubPage(w, r, m, links, custom)
+		return
+	}
 	T := subText["en"]
 	nb := make([]byte, 12)
 	_, _ = crand.Read(nb)
 	v := subView{Nonce: base64.StdEncoding.EncodeToString(nb), T: T, Name: m.Email,
 		PickJS: template.JS(langPickJS), LangsJS: template.JS(i18nLangs), I18NJS: template.JS(i18nSub)}
-	if subThemes[a.store.Cfg.SubTheme] {
-		v.Pal = a.store.Cfg.SubTheme
-	}
+	v.Pal = pal
 	used := m.Up + m.Down
 	v.Used, v.Up, v.Dn = humanBytes(used), humanBytes(m.Up), humanBytes(m.Down)
 	if m.LimitBytes > 0 {

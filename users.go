@@ -215,6 +215,9 @@ func (a *App) handleAddUser(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, errors.New("name may use letters, digits and . _ @ + - only"))
 		return
 	}
+	if a.badSubChoice(w, req.SubTemplate) {
+		return
+	}
 	a.store.mu.Lock()
 	_, exists := a.store.Clients[req.Email]
 	a.store.mu.Unlock()
@@ -249,6 +252,9 @@ func (a *App) handleEditUser(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Email == "" {
 		fail(w, 400, errors.New("missing name"))
+		return
+	}
+	if a.badSubChoice(w, req.SubTemplate) {
 		return
 	}
 	a.store.Update(req.Email, func(m *ClientMeta) { applyLimits(m, req.clientReq, false) })

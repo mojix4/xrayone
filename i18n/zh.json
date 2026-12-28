@@ -689,5 +689,21 @@
  "panel.maxIPs": "Max IPs at once",
  "panel.maxIPsH": "How many different IPs (devices / networks) this client may use at the same time. 0 = unlimited. The IPs that connected first keep working; a newer extra IP is blocked within about 5-15 seconds and is let in again once one of the allowed IPs has been gone for about a minute. Several devices behind one network (NAT) count as one IP; IPv6 counts per /64. Clients that come through a middle server / relay all show that server's IP.",
  "panel.ipsOnline": "IPs",
- "panel.ipsBlocked": "blocked"
+ "panel.ipsBlocked": "blocked",
+ "panel.subSupport": "Support link (for custom page templates, optional)",
+ "panel.stplT": "Custom subscription page templates",
+ "panel.stplH": "Upload your own HTML page for the subscription link (only the page a browser sees; VPN apps get the same list as before). Pick it above for everyone, or per client in the client window. The panel fills in the client's data: window.XO_SUB is defined before the page's first <script> (username, status, startDate, expireDate or null, daysLeft, totalGB / usedGB / leftGB with 0 = unlimited, subUrl, subUrls, configs, traffic 24h / 7d / 30d, resetDate, supportUrl). In a script, const SUB_INFO = {...}, const TRAFFIC = {...} and const CONFIGS = [...] get the real values; everything else stays as written. Placeholders: {{XO_JSON}} (the same data, inside a script), {{XO_USERNAME}}, {{XO_SUB_URL}}, {{XO_STATUS}}, {{XO_EXPIRE}}, {{XO_DAYS_LEFT}}, {{XO_USED_GB}}, {{XO_TOTAL_GB}}, {{XO_LEFT_GB}}. An expired or out-of-traffic client gets no configs, as on the built-in page. HTML file, at most 512 KB. If a template is deleted or broken, the default page is shown.",
+ "panel.stplHow": "How a template gets the client's data",
+ "panel.stplName": "Template name",
+ "panel.stplAdd": "Add template",
+ "panel.stplPreview": "Preview",
+ "panel.stplDl": "Download",
+ "panel.stplNone": "No custom templates yet.",
+ "panel.stplNeed": "Give a name and choose an HTML file.",
+ "panel.stplBig": "The file is larger than 512 KB.",
+ "panel.stplDelAsk": "Delete this template? Clients that use it go back to Default.",
+ "panel.stplReset": "{n} client(s) set back to Default",
+ "panel.stplDefault": "Default (global setting)",
+ "panel.subTmpl": "Subscription page",
+ "panel.subTmplH": "The page this client sees when opening the subscription link in a browser. Default follows the setting in Settings."
 }

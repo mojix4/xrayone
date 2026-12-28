@@ -38,6 +38,12 @@ type ClientMeta struct {
 	CountryExits bool `json:"countryExits,omitempty"`
 	// iplimit.go: most distinct IPs online at once (0 = unlimited)
 	MaxIPs int `json:"maxIPs,omitempty"`
+	// subtemplates.go: this client's subscription page ("" = the global
+	// setting, "classic", a built-in palette, or a custom template id)
+	SubTemplate string `json:"subTemplate,omitempty"`
+	// when the client was made, and when its validity last started (first use)
+	Created int64 `json:"created,omitempty"`
+	Started int64 `json:"started,omitempty"`
 }
 
 type PanelConfig struct {
@@ -55,10 +61,11 @@ type PanelConfig struct {
 	LiveOff    bool   `json:"liveOff,omitempty"` // no live per-inbound/client speed reads
 	// subscription mirrors (submirror.go): more addresses shown with each
 	// subscription, and a subscription-only listener (for Cloudflare)
-	SubExtra  string `json:"subExtra,omitempty"`  // comma-separated base addresses
-	SubListen string `json:"subListen,omitempty"` // ":2053"
-	SubCFOnly bool   `json:"subCFOnly,omitempty"` // that listener answers Cloudflare's addresses only
-	SubTheme  string `json:"subTheme,omitempty"`  // colour palette of the subscription page ("" = default)
+	SubExtra   string `json:"subExtra,omitempty"`   // comma-separated base addresses
+	SubListen  string `json:"subListen,omitempty"`  // ":2053"
+	SubCFOnly  bool   `json:"subCFOnly,omitempty"`  // that listener answers Cloudflare's addresses only
+	SubTheme   string `json:"subTheme,omitempty"`   // subscription page: "" = default, a palette, or a custom template id (subtemplates.go)
+	SubSupport string `json:"subSupport,omitempty"` // support link given to custom subscription page templates
 }
 
 // subThemes are the palettes the subscription page knows (subpage.html).
@@ -95,6 +102,8 @@ type Store struct {
 	ClFolders  []Folder          `json:"clFolders,omitempty"`
 	InFolderOf map[string]string `json:"inFolderOf,omitempty"` // inbound id -> folder id
 	renamed    map[string]string // old client name -> new (rename.go)
+	// custom subscription page templates (subtemplates.go)
+	SubTemplates []SubTemplate `json:"subTemplates,omitempty"`
 }
 
 type Relay struct {
@@ -190,7 +199,7 @@ func (s *Store) Meta(email string) *ClientMeta {
 	defer s.mu.Unlock()
 	m := s.Clients[email]
 	if m == nil {
-		m = &ClientMeta{Email: email, SubToken: randHex(16)}
+		m = &ClientMeta{Email: email, SubToken: randHex(16), Created: time.Now().Unix()}
 		s.Clients[email] = m
 		_ = s.saveLocked()
 	}
@@ -203,7 +212,7 @@ func (s *Store) Update(email string, fn func(m *ClientMeta)) {
 	defer s.mu.Unlock()
 	m := s.Clients[email]
 	if m == nil {
-		m = &ClientMeta{Email: email, SubToken: randHex(16)}
+		m = &ClientMeta{Email: email, SubToken: randHex(16), Created: time.Now().Unix()}
 		s.Clients[email] = m
 	}
 	fn(m)
