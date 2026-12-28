@@ -42,7 +42,7 @@ const subMirrorDefPort = 2096
 
 // headers carried from the panel's answer to the app or browser
 var subPassHeaders = []string{"Content-Type", "Cache-Control", "Content-Security-Policy", "Profile-Title",
-	"Profile-Update-Interval", "Subscription-Userinfo", "XO-Unblock", "XO-Unblock-Hours", "XO-Subs"}
+	"Profile-Update-Interval", "Subscription-Userinfo", "XO-Unblock", "XO-Unblock-Hours", "XO-Subs", "Access-Control-Allow-Origin"}
 
 var subTokRe = regexp.MustCompile(`^[A-Za-z0-9_-]{6,128}$`)
 

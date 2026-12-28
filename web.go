@@ -927,6 +927,10 @@ func (a *App) handleSub(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	// readable by script from any page, never with cookies: the token is the
+	// only key. A custom sub page runs sandboxed (its own opaque origin), so
+	// its fetch of this address needs it.
+	w.Header().Set("Access-Control-Allow-Origin", "*")
 	root, _, err := a.cfg.Load()
 	if err != nil {
 		http.Error(w, "unavailable", 503)

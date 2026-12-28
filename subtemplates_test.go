@@ -118,7 +118,7 @@ func TestRenderSubTemplateEscaping(t *testing.T) {
 	d.Configs = []string{"vless://a@b:1#</ScRiPt><img src=x onerror=alert(2)>"}
 	out := string(renderSubTemplate([]byte(tmplSample), d))
 	low := strings.ToLower(out)
-	if n, want := strings.Count(low, "</script"), strings.Count(strings.ToLower(tmplSample), "</script")+1; n != want {
+	if n, want := strings.Count(low, "</script"), strings.Count(strings.ToLower(tmplSample), "</script")+2; n != want { // + boot + storage shim
 		t.Fatalf("</script count %d, want %d", n, want)
 	}
 	for _, r := range scriptRanges(out) {
@@ -322,5 +322,25 @@ func TestXoSubFor(t *testing.T) {
 	b, _ := json.Marshal(d)
 	if !strings.Contains(string(b), `"expireDate":null`) || !strings.Contains(string(b), `"configs":[]`) {
 		t.Fatal(string(b))
+	}
+}
+
+// A custom template never runs in the panel's origin: the live page and the
+// preview both carry the sandbox, without allow-same-origin.
+func TestSubTemplateSandboxed(t *testing.T) {
+	dir := t.TempDir()
+	s, _ := OpenStore(dir)
+	a := &App{store: s, usage: openUsageLog(dir)}
+	m := &ClientMeta{Email: "ali", SubToken: "tok"}
+	w := httptest.NewRecorder()
+	a.serveCustomSubPage(w, httptest.NewRequest("GET", "/sub/tok", nil), m, nil, []byte(tmplSample))
+	for _, csp := range []string{w.Header().Get("Content-Security-Policy"), subTmplCSP + "; " + subTmplSandbox} {
+		if !strings.Contains(csp, "; sandbox allow-scripts") || strings.Contains(csp, "allow-same-origin") || strings.Contains(csp, "allow-top-navigation ") {
+			t.Fatal(csp)
+		}
+	}
+	body := w.Body.String()
+	if !strings.Contains(body, "window.XO_SUB=") || strings.Index(body, subStorageShim) > strings.Index(body, "window.XO_SUB=") {
+		t.Fatal("template not rendered, or storage shim not first")
 	}
 }

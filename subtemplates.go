@@ -614,7 +614,7 @@ func renderSubTemplate(tpl []byte, d xoSub) []byte {
 	doc, _ = replaceJSConst(doc, "TRAFFIC", func(string) string { return scriptJSON(d.Traffic) })
 	doc, _ = replaceJSConst(doc, "CONFIGS", func(string) string { return scriptJSON(d.Configs) })
 
-	boot := `<script>window.XO_SUB=` + full + `;</script>`
+	boot := subStorageShim + `<script>window.XO_SUB=` + full + `;</script>`
 	if loc := reScriptOpen.FindStringIndex(doc); loc != nil {
 		return []byte(doc[:loc[0]] + boot + doc[loc[0]:])
 	}
@@ -628,16 +628,27 @@ func renderSubTemplate(tpl []byte, d xoSub) []byte {
 }
 
 // subTmplCSP: templates may use inline scripts/styles and load styles, fonts
-// and images over https, but scripts and fetch/XHR stay on this server, so a
-// template cannot pull in outside code or quietly send the client's configs
-// away. Nothing may frame them or post forms elsewhere.
+// and images over https; scripts and fetch/XHR stay on this server. Nothing
+// may frame them or post forms elsewhere.
+//
+// subTmplSandbox runs every custom template (the live page and the panel's
+// preview alike) in a unique opaque origin: its scripts work, but they never
+// share the panel's origin, so they cannot use an admin's panel session or
+// read the panel's storage even when the page is opened on the panel address.
+const subTmplSandbox = "sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads"
+
+// subStorageShim: in the sandbox the browser refuses localStorage and
+// sessionStorage; a template that saves a theme or language there gets an
+// in-memory stand-in instead of an error that would stop its script.
+const subStorageShim = `<script>try{window.localStorage.getItem("x")}catch(e){(function(){function S(){var d={};return{getItem:function(k){return Object.prototype.hasOwnProperty.call(d,k)?d[k]:null},setItem:function(k,v){d[k]=String(v)},removeItem:function(k){delete d[k]},clear:function(){d={}},key:function(i){var k=Object.keys(d);return i<k.length?k[i]:null},get length(){return Object.keys(d).length}}}try{Object.defineProperty(window,"localStorage",{value:S(),configurable:true});Object.defineProperty(window,"sessionStorage",{value:S(),configurable:true})}catch(_){}})()}</script>`
+
 const subTmplCSP = "default-src 'self' data: blob:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https:; img-src 'self' https: data: blob:; font-src 'self' https: data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 
 func (a *App) serveCustomSubPage(w http.ResponseWriter, r *http.Request, m *ClientMeta, links []string, tpl []byte) {
 	out := renderSubTemplate(tpl, a.xoSubFor(r, m, links))
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Security-Policy", subTmplCSP)
+	w.Header().Set("Content-Security-Policy", subTmplCSP+"; "+subTmplSandbox)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	_, _ = w.Write(out)
@@ -724,7 +735,7 @@ func (a *App) handleSubTmplPreview(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Security-Policy", subTmplCSP+"; sandbox allow-scripts allow-popups allow-modals allow-downloads")
+	w.Header().Set("Content-Security-Policy", subTmplCSP+"; "+subTmplSandbox)
 	_, _ = w.Write(renderSubTemplate(b, d))
 }
 
