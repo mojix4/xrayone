@@ -399,7 +399,7 @@ func TestIpsExtras(t *testing.T) {
 	if b, id := extraBase("ali~pv-pl"); b != "ali" || id != "pv-pl" || !isExtraEmail("a~b") || isExtraEmail("ali") || reEmail.MatchString("a~b") {
 		t.Fatal("names")
 	}
-	if l := ipsExtraLabel("ali", "pv-pl"); l != "ali · 🇵🇱 Poland · WireGuard·Proton" {
+	if l := ipsExtraLabel("ali", "pv-pl"); l != "🇵🇱 ali · Poland · WireGuard·Proton" {
 		t.Fatalf("label %q", l)
 	}
 }

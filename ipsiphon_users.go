@@ -127,8 +127,14 @@ func ipsSetExtras(root *OMap, cx map[string]bool, ids []string) map[string][]any
 }
 
 // ipsExtraLabel: the name an extra config gets in the subscription.
+// The country's flag comes first, like on every other config (exitflag.go).
 func ipsExtraLabel(email, id string) string {
-	return email + " · " + ipsLabelEN(id)
+	l := ipsLabelEN(id)
+	if hasFlagPrefix(l) {
+		r := []rune(l)
+		return strings.TrimSpace(string(r[:2])) + " " + email + " · " + strings.TrimSpace(string(r[2:]))
+	}
+	return email + " · " + l
 }
 
 func ipsLabelEN(id string) string {
@@ -150,8 +156,8 @@ func ipsLabelEN(id string) string {
 		}
 	}
 	flag := ""
-	if len(cc) == 2 {
-		flag = string(rune(0x1F1E6+int(cc[0]-'a'))) + string(rune(0x1F1E6+int(cc[1]-'a'))) + " "
+	if f := flagEmoji(cc); f != "" {
+		flag = f + " "
 	}
 	model := map[string]string{ipsModelPsi: "Psiphon", ipsModelWG: "WireGuard·hide.me", ipsModelPV: "WireGuard·Proton"}[m]
 	return flag + name + " · " + model

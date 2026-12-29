@@ -194,10 +194,22 @@ type ConfigStore struct {
 	backupDir string
 }
 
+// notHelper refuses a detected core that is one of XRay One's own helpers
+// (a Proton exit's xray): writing the main config there breaks both.
+func (c Core) notHelper() error {
+	if isHelperConfig(c.ConfigPath) || isHelperConfig(c.ConfDir) || isHelperUnit(c.Service) {
+		return fmt.Errorf("the main Xray is not running (only XRay One's helper %s was found); start xray and try again", orDefault(c.Service, c.ConfigPath))
+	}
+	return nil
+}
+
 func (s *ConfigStore) Load() (*OMap, Core, error) {
 	core := DetectCore()
 	if !core.Installed {
 		return nil, core, errors.New("xray is not installed")
+	}
+	if err := core.notHelper(); err != nil {
+		return nil, core, err
 	}
 	data, err := os.ReadFile(core.ConfigPath)
 	if err != nil {
@@ -265,6 +277,9 @@ func (s *ConfigStore) RestoreRaw(data []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	core := DetectCore()
+	if err := core.notHelper(); err != nil {
+		return err
+	}
 	if _, err := ParseOrdered(data); err != nil {
 		return err
 	}
@@ -1146,7 +1161,7 @@ type xrayProc struct{ cfg, dir, unit string }
 // parseXrayProc reads one process (its argv and its systemd unit): ok is
 // false unless it is an xray core serving a config.
 func parseXrayProc(args []string, unit string) (f xrayProc, ok bool) {
-	if len(args) == 0 || filepath.Base(args[0]) != "xray" || strings.HasPrefix(unit, "xray-one") {
+	if len(args) == 0 || filepath.Base(args[0]) != "xray" || strings.HasPrefix(unit, "xray-one") || isHelperUnit(unit) {
 		return f, false
 	}
 	f.unit = unit
@@ -1169,7 +1184,29 @@ func parseXrayProc(args []string, unit string) (f xrayProc, ok bool) {
 			f.dir = strings.TrimPrefix(a, "-confdir=")
 		}
 	}
+	if isHelperConfig(f.cfg) || isHelperConfig(f.dir) {
+		// one of XRay One's own helper cores (a Proton exit): never the
+		// core whose config the panel edits
+		return f, false
+	}
 	return f, f.cfg != "" || f.dir != ""
+}
+
+// isHelperUnit: units XRay One runs its own helper processes under
+// (xo-proton-<cc>, xo-psiphon-<cc>, carriers, ...). Their xray is not the
+// main core.
+func isHelperUnit(u string) bool { return strings.HasPrefix(u, "xo-") }
+
+// isHelperConfig: a config file of a helper core (Proton exits live in
+// pvDir). The main config is never written there: tunnel inbounds copied
+// into a helper's config steal the main core's ports.
+func isHelperConfig(p string) bool {
+	if p == "" {
+		return false
+	}
+	c := filepath.Clean(p)
+	d := filepath.Clean(pvDir)
+	return c == d || strings.HasPrefix(c, d+string(filepath.Separator))
 }
 
 // unitOfCgroup: "0::/system.slice/xray-samsung.service" -> "xray-samsung"

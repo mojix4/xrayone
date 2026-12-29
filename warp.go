@@ -480,6 +480,9 @@ func warpTrace(port int, to time.Duration) (map[string]string, error) {
 	if out["ip"] == "" {
 		return nil, errors.New("no answer from Cloudflare")
 	}
+	if out["warp"] == "on" || out["warp"] == "plus" {
+		setWarpLoc(out["loc"]) // WARP's country, for flags in link names (exitflag.go)
+	}
 	return out, nil
 }
 

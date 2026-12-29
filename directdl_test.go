@@ -18,6 +18,8 @@ func ddRealityInbound() *OMap {
 }
 
 func TestDirectDLLink(t *testing.T) {
+	defer func(o func(string, string) string) { linkExitCC = o }(linkExitCC)
+	linkExitCC = nil // names without exit flags here (exitflag_test.go)
 	ib := ddRealityInbound()
 	c := asMap(asArr(path(ib, "settings", "clients"))[0])
 	relays := []Relay{{Address: "94.184.6.138", Name: "Parvaz", Tunnel: "m", DD: &ddTarget{Addr: "194.62.249.115"}}}
