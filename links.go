@@ -262,6 +262,12 @@ func clientLinkAt(ib *OMap, c *OMap, host string, r Relay) string {
 		hp = "[" + addr + "]:" + port
 	}
 	sp := readStream(ib, host)
+	var xmux *OMap // link options (linkopts.go); none = the link as before
+	if t := asStr(ib.Get("tag")); linkOptOf != nil && t != "" && !isSystemTag(t) {
+		if o := linkOptOf(t); !o.empty() {
+			xmux = applyLinkOpt(&sp, o, sp.mode, r.Address != "")
+		}
+	}
 	if r.Address != "" && sp.host == "" && (sp.network == "ws" || sp.network == "httpupgrade" || sp.network == "xhttp") {
 		if sp.security == "tls" && sp.sni != "" {
 			sp.host = sp.sni
@@ -278,11 +284,13 @@ func clientLinkAt(ib *OMap, c *OMap, host string, r Relay) string {
 		}
 		sp.query(q)
 		ddQuery(q, sp, r, ib)
+		xmuxQuery(q, xmux)
 		return "vless://" + asStr(c.Get("id")) + "@" + hp + "?" + q.Encode() + "#" + name
 	case "trojan":
 		q := url.Values{}
 		sp.query(q)
 		ddQuery(q, sp, r, ib)
+		xmuxQuery(q, xmux)
 		return "trojan://" + url.PathEscape(asStr(c.Get("password"))) + "@" + hp + "?" + q.Encode() + "#" + name
 	case "vmess":
 		tls := ""
@@ -299,6 +307,9 @@ func clientLinkAt(ib *OMap, c *OMap, host string, r Relay) string {
 		obj := map[string]string{"v": "2", "ps": label, "add": addr, "port": port,
 			"id": asStr(c.Get("id")), "aid": "0", "scy": "auto", "net": sp.network, "type": orDefault(sp.headerType, "none"),
 			"host": sp.host, "path": pth, "tls": tls, "sni": sp.sni, "fp": sp.fp}
+		if sp.alpn != "" && tls != "" {
+			obj["alpn"] = sp.alpn
+		}
 		b, _ := json.Marshal(obj)
 		return "vmess://" + base64.StdEncoding.EncodeToString(b)
 	case "hysteria":

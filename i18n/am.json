@@ -705,5 +705,12 @@
  "panel.stplReset": "{n} client(s) set back to Default",
  "panel.stplDefault": "Default (global setting)",
  "panel.subTmpl": "Subscription page",
- "panel.subTmplH": "The page this client sees when opening the subscription link in a browser. Default follows the setting in Settings."
+ "panel.subTmplH": "The page this client sees when opening the subscription link in a browser. Default follows the setting in Settings.",
+ "panel.loBtn": "የአገናኝ አማራጮች",
+ "panel.loHint": "በዚህ ኢንባውንድ አገናኞች እና ምዝገባዎች ውስጥ ብቻ የሚጻፉ የደንበኛ ቅንብሮች። የአገልጋዩ ቅንብር አይለወጥም። ባዶ = እንደ ቀድሞው። በዚህ ትራንስፖርት የማይሰሩ እሴቶች በራስ-ሰር ይዘለላሉ።",
+ "panel.loFP": "TLS አሻራ",
+ "panel.loMode": "XHTTP ሁነታ",
+ "panel.loMax": "XHTTP ከፍተኛ ግንኙነቶች (xmux, 0 = ነባሪ)",
+ "panel.loKeep": "(እንደ ቀድሞው)",
+ "panel.loCF": "የCloudflare HTTPS ወደቦች: 443, 2053, 2083, 2087, 2096, 8443። ከ443 ሌላ ወደብ ወደ ኢንባውንዱ እውነተኛ ወደብ የሚሄድ Cloudflare Origin Rule ያስፈልገዋል። TLS fragment የደንበኛ መተግበሪያ ቅንብር ነው፣ የአገናኙ አካል አይደለም።"
 }

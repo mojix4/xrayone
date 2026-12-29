@@ -596,6 +596,7 @@ function renderInbounds() {
         <div class="actions">
           ${ib.system ? "" : `<button class="btn small" data-act="relay" data-i="${idx}">+ ${t("relay")}</button>`}
           ${ib.system ? "" : `<button class="btn small" data-act="tunnel" data-i="${idx}">⇄ ${t("tnUse")}</button>`}
+          ${ib.system || !ib.tag || !["vless", "vmess", "trojan"].includes(ib.protocol) ? "" : `<button class="btn small${ib.linkOpt ? " on" : ""}" data-act="linkOpts" data-i="${idx}">⚙ ${t("loBtn")}${ib.linkOpt ? " •" : ""}</button>`}
           ${ib.system ? "" : `<button class="btn small" data-act="editInbound" data-i="${idx}">✎ ${t("edit")}</button>`}
           ${ib.system ? "" : `<button class="btn small danger" data-act="delInbound" data-i="${idx}">${t("del")}</button>`}
         </div>
@@ -708,6 +709,7 @@ $("#inboundList").addEventListener("click", guard(async (e) => {
   } else if (b.dataset.act === "addClient") openAddClient(ib);
   else if (b.dataset.act === "client") openClient(ib, ib.clients[+b.dataset.c]);
   else if (b.dataset.act === "relay") openRelay([ib.id]);
+  else if (b.dataset.act === "linkOpts") openLinkOpts(ib);
   else if (b.dataset.act === "tunnel") openTunnelPick(ib);
   else if (b.dataset.act === "ddEdit") openDDEdit(ib);
   else if (b.dataset.act === "delRelay") {
@@ -1036,7 +1038,9 @@ function openRelay(ids) {
   <p data-hint="relayEx"></p>
   <form id="rlForm" class="form">
     <label>${t("relayAddr")}<input name="address" required placeholder="cdn.example.com"></label>
-    <label>${t("relayPort")}<input name="port" type="number" min="1" max="65535"></label>
+    <label>${t("relayPort")}<input name="port" type="number" min="1" max="65535" list="cfPorts"></label>
+    <datalist id="cfPorts">${[443, 2053, 2083, 2087, 2096, 8443].map((p) => `<option value="${p}">`).join("")}</datalist>
+    <p data-hint="loCF"></p>
     <label>${t("relayName")}<input name="name" placeholder="cdn"></label>
   </form>
   ${sample ? `<label>${t("relayBefore")}</label><pre class="log mono wrap">${esc(sample)}</pre>
@@ -1055,6 +1059,31 @@ function openRelay(ids) {
       await api("POST", "api/relays", { tags: ids, address: d.address.trim(), port: +d.port || 0, name: d.name.trim() });
       closeModal(); toast(t("done")); refreshInbounds();
     } catch (e) { $("#rlErr").textContent = e.message; }
+  };
+}
+// client-side link options (linkopts.go): only links and subscriptions change
+function openLinkOpts(ib) {
+  const o = ib.linkOpt || {}, xh = ib.network === "xhttp", tls = ib.security === "tls";
+  const sel = (name, vals, cur) => `<select name="${name}"><option value="">${t("loKeep")}</option>${vals.map((v) => `<option${v === cur ? " selected" : ""}>${v}</option>`).join("")}</select>`;
+  const fps = ib.security === "reality" ? ["chrome", "firefox", "safari"] : ["chrome", "firefox", "safari", "edge", "ios", "android", "360", "qq", "random", "randomized"];
+  const alpns = { ws: ["http/1.1"], httpupgrade: ["http/1.1"], grpc: ["h2"] }[ib.network] || (xh ? ["h2", "http/1.1", "h3", "h2,http/1.1", "h3,h2"] : ["h2", "http/1.1", "h2,http/1.1"]);
+  openModal(`<h3>${t("loBtn")} · <span class="mono">${esc(ib.tag || ib.id)}</span></h3>
+  <p data-hint="loHint"></p>
+  <form id="loForm" class="form">
+    ${ib.security === "tls" || ib.security === "reality" ? `<label>${t("loFP")}${sel("fp", fps, o.fp)}</label>` : ""}
+    ${tls ? `<label>ALPN${sel("alpn", alpns, o.alpn)}</label>` : ""}
+    ${xh ? `<label>${t("loMode")}${sel("mode", ["auto", "packet-up", "stream-up", "stream-one"], o.mode)}</label>
+    <label>${t("loMax")}<input name="maxConn" type="number" min="0" max="128" value="${o.maxConn || 0}"></label>` : ""}
+  </form>
+  <p data-hint="loCF"></p>
+  <p id="loErr" class="err"></p>
+  <div class="actions"><button class="btn primary" id="loSave">${t("save")}</button><button class="btn" data-close>${t("cancel")}</button></div>`);
+  $("#loSave").onclick = async () => {
+    const d = Object.fromEntries(new FormData($("#loForm")));
+    try {
+      await api("POST", "api/linkopts", { tags: [ib.tag || ib.id], fp: d.fp || "", alpn: d.alpn || "", mode: d.mode || "", maxConn: +d.maxConn || 0 });
+      closeModal(); toast(t("done")); refreshInbounds();
+    } catch (e) { $("#loErr").textContent = e.message; }
   };
 }
 $("#tunSelBtn").onclick = guard(async () => {

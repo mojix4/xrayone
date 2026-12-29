@@ -49,6 +49,7 @@ func NewApp(dir string) (*App, error) {
 	iplHook = a.iplWrite // IP limits need online stats + their blackhole
 	coreRestarted = iplPoke
 	linkExitCC = a.exitCCFor // flags in link names (exitflag.go)
+	linkOptOf = a.store.LinkOptOf
 	return a, nil
 }
 
@@ -223,6 +224,7 @@ func (a *App) Routes() http.Handler {
 	mux.HandleFunc("POST /api/relays", a.api(a.handleAddRelay))
 	mux.HandleFunc("POST /api/inbounds/directdl", a.api(a.handleDirectDL))
 	mux.HandleFunc("DELETE /api/relays", a.api(a.handleDelRelay))
+	mux.HandleFunc("POST /api/linkopts", a.api(a.handleLinkOpts))
 	mux.HandleFunc("GET /api/tunnels", a.api(a.handleTunnels))
 	mux.HandleFunc("POST /api/tunnels", a.api(a.handleAddTunnel))
 	mux.HandleFunc("DELETE /api/tunnels/{id}", a.api(a.handleDelTunnel))
@@ -363,6 +365,9 @@ func (a *App) handleInbounds(w http.ResponseWriter, r *http.Request) {
 			Managed: supportsClients(ib), System: (atag != "" && asStr(ib.Get("tag")) == atag) || isSystemTag(asStr(ib.Get("tag"))), Clients: []ClientView{}}
 		relays := a.relaysFor(iv.ID)
 		iv.Relays = relays
+		if o := a.store.LinkOptOf(iv.Tag); !o.empty() {
+			iv.LinkOpt = &o
+		}
 		iv.Tunnels = a.tunnelStatus(iv.ID, ib)
 		iv.DD = a.ddViewOf(ib, iv.ID)
 		iv.Single = singleUserSS(ib, host, Relay{})

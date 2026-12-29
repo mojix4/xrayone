@@ -705,5 +705,12 @@
  "panel.stplReset": "{n} client(s) set back to Default",
  "panel.stplDefault": "Default (global setting)",
  "panel.subTmpl": "Subscription page",
- "panel.subTmplH": "The page this client sees when opening the subscription link in a browser. Default follows the setting in Settings."
+ "panel.subTmplH": "The page this client sees when opening the subscription link in a browser. Default follows the setting in Settings.",
+ "panel.loBtn": "Opciones del enlace",
+ "panel.loHint": "Ajustes del cliente que solo se escriben en los enlaces y suscripciones de esta entrada. La configuración del servidor no cambia. Vacío = como antes. Los valores que no funcionan con este transporte se omiten solos.",
+ "panel.loFP": "Huella TLS",
+ "panel.loMode": "Modo XHTTP",
+ "panel.loMax": "Conexiones máx. XHTTP (xmux, 0 = predeterminado)",
+ "panel.loKeep": "(como antes)",
+ "panel.loCF": "Puertos HTTPS de Cloudflare: 443, 2053, 2083, 2087, 2096, 8443. Un puerto distinto de 443 necesita una Origin Rule de Cloudflare al puerto real de la entrada. El fragmento TLS es un ajuste de la app cliente y no va en el enlace."
 }

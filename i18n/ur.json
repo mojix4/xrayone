@@ -705,5 +705,12 @@
  "panel.stplReset": "{n} client(s) set back to Default",
  "panel.stplDefault": "Default (global setting)",
  "panel.subTmpl": "Subscription page",
- "panel.subTmplH": "The page this client sees when opening the subscription link in a browser. Default follows the setting in Settings."
+ "panel.subTmplH": "The page this client sees when opening the subscription link in a browser. Default follows the setting in Settings.",
+ "panel.loBtn": "لنک کے اختیارات",
+ "panel.loHint": "کلائنٹ کی ترتیبات جو صرف اس ان باؤنڈ کے لنکس اور سبسکرپشن میں لکھی جاتی ہیں۔ سرور کی ترتیب نہیں بدلتی۔ خالی = پہلے جیسا۔ جو قدریں اس ٹرانسپورٹ پر کام نہیں کرتیں خود بخود چھوڑ دی جاتی ہیں۔",
+ "panel.loFP": "TLS فنگرپرنٹ",
+ "panel.loMode": "XHTTP موڈ",
+ "panel.loMax": "XHTTP زیادہ سے زیادہ کنکشن (xmux، 0 = ڈیفالٹ)",
+ "panel.loKeep": "(پہلے جیسا)",
+ "panel.loCF": "Cloudflare HTTPS پورٹس: 443، 2053، 2083، 2087، 2096، 8443۔ 443 کے علاوہ پورٹ کے لیے Cloudflare میں ان باؤنڈ کے اصل پورٹ کی طرف Origin Rule چاہیے۔ TLS fragment کلائنٹ ایپ کی ترتیب ہے، لنک کا حصہ نہیں۔"
 }

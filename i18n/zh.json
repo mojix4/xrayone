@@ -705,5 +705,12 @@
  "panel.stplReset": "{n} client(s) set back to Default",
  "panel.stplDefault": "Default (global setting)",
  "panel.subTmpl": "Subscription page",
- "panel.subTmplH": "The page this client sees when opening the subscription link in a browser. Default follows the setting in Settings."
+ "panel.subTmplH": "The page this client sees when opening the subscription link in a browser. Default follows the setting in Settings.",
+ "panel.loBtn": "链接选项",
+ "panel.loHint": "仅写入此入站链接和订阅的客户端设置，不修改服务器配置。留空 = 保持原样。不适用于此传输方式的值会被自动跳过。",
+ "panel.loFP": "TLS 指纹",
+ "panel.loMode": "XHTTP 模式",
+ "panel.loMax": "XHTTP 最大连接数（xmux，0 = 默认）",
+ "panel.loKeep": "（保持原样）",
+ "panel.loCF": "Cloudflare HTTPS 端口：443、2053、2083、2087、2096、8443。非 443 端口需要在 Cloudflare 设置指向入站真实端口的 Origin Rule。TLS 分片是客户端应用的设置，不在链接中。"
 }

@@ -705,5 +705,12 @@
  "panel.stplReset": "{n} client(s) set back to Default",
  "panel.stplDefault": "Default (global setting)",
  "panel.subTmpl": "Subscription page",
- "panel.subTmplH": "The page this client sees when opening the subscription link in a browser. Default follows the setting in Settings."
+ "panel.subTmplH": "The page this client sees when opening the subscription link in a browser. Default follows the setting in Settings.",
+ "panel.loBtn": "Параметры спасылкі",
+ "panel.loHint": "Кліенцкія налады, якія пішуцца толькі ў спасылкі і падпіскі гэтага інбаўнда. Канфіг сервера не мяняецца. Пуста = як раней. Значэнні, якія не працуюць на гэтым транспарце, прапускаюцца аўтаматычна.",
+ "panel.loFP": "Адбітак TLS",
+ "panel.loMode": "Рэжым XHTTP",
+ "panel.loMax": "Макс. злучэнняў XHTTP (xmux, 0 = па змаўчанні)",
+ "panel.loKeep": "(як раней)",
+ "panel.loCF": "HTTPS-парты Cloudflare: 443, 2053, 2083, 2087, 2096, 8443. Для порта акрамя 443 патрэбны Origin Rule у Cloudflare на сапраўдны порт інбаўнда. TLS fragment задаецца ў кліенцкай праграме і ў спасылку не ўваходзіць."
 }

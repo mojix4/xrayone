@@ -705,5 +705,12 @@
  "panel.stplReset": "{n} client(s) set back to Default",
  "panel.stplDefault": "Default (global setting)",
  "panel.subTmpl": "Subscription page",
- "panel.subTmplH": "The page this client sees when opening the subscription link in a browser. Default follows the setting in Settings."
+ "panel.subTmplH": "The page this client sees when opening the subscription link in a browser. Default follows the setting in Settings.",
+ "panel.loBtn": "Link options",
+ "panel.loHint": "Client-side settings written into this inbound's links and subscriptions only. The server config is not changed. Empty = as before. Values that cannot work on this transport are skipped automatically.",
+ "panel.loFP": "TLS fingerprint",
+ "panel.loMode": "XHTTP mode",
+ "panel.loMax": "XHTTP max connections (xmux, 0 = default)",
+ "panel.loKeep": "(as before)",
+ "panel.loCF": "Cloudflare HTTPS ports: 443, 2053, 2083, 2087, 2096, 8443. A port other than 443 needs a Cloudflare Origin Rule to the inbound's real port. TLS fragment is a client-app setting and is not part of a link."
 }

@@ -705,5 +705,12 @@
  "panel.stplReset": "{n} client(s) set back to Default",
  "panel.stplDefault": "Default (global setting)",
  "panel.subTmpl": "Subscription page",
- "panel.subTmplH": "The page this client sees when opening the subscription link in a browser. Default follows the setting in Settings."
+ "panel.subTmplH": "The page this client sees when opening the subscription link in a browser. Default follows the setting in Settings.",
+ "panel.loBtn": "Baglanyşyk sazlamalary",
+ "panel.loHint": "Diňe bu inboundyň baglanyşyklaryna we abunalaryna ýazylýan müşderi sazlamalary. Serweriň sazlamasy üýtgemeýär. Boş = öňküsi ýaly. Bu transportda işlemeýän bahalar awtomatik geçilýär.",
+ "panel.loFP": "TLS barmak yzy",
+ "panel.loMode": "XHTTP tertibi",
+ "panel.loMax": "XHTTP iň köp birikme (xmux, 0 = adaty)",
+ "panel.loKeep": "(öňküsi ýaly)",
+ "panel.loCF": "Cloudflare HTTPS portlary: 443, 2053, 2083, 2087, 2096, 8443. 443-den başga port üçin Cloudflare-de inboundyň hakyky portuna Origin Rule gerek. TLS fragment müşderi programmasynyň sazlamasy, baglanyşyga girmeýär."
 }

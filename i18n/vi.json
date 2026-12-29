@@ -705,5 +705,12 @@
  "panel.stplReset": "{n} client(s) set back to Default",
  "panel.stplDefault": "Default (global setting)",
  "panel.subTmpl": "Subscription page",
- "panel.subTmplH": "The page this client sees when opening the subscription link in a browser. Default follows the setting in Settings."
+ "panel.subTmplH": "The page this client sees when opening the subscription link in a browser. Default follows the setting in Settings.",
+ "panel.loBtn": "Tùy chọn liên kết",
+ "panel.loHint": "Cài đặt phía máy khách chỉ ghi vào liên kết và gói đăng ký của inbound này. Cấu hình máy chủ không đổi. Để trống = như cũ. Giá trị không dùng được với kiểu truyền này sẽ tự bỏ qua.",
+ "panel.loFP": "Dấu vân tay TLS",
+ "panel.loMode": "Chế độ XHTTP",
+ "panel.loMax": "Số kết nối XHTTP tối đa (xmux, 0 = mặc định)",
+ "panel.loKeep": "(như cũ)",
+ "panel.loCF": "Cổng HTTPS của Cloudflare: 443, 2053, 2083, 2087, 2096, 8443. Cổng khác 443 cần Origin Rule trên Cloudflare tới cổng thật của inbound. TLS fragment là cài đặt của ứng dụng khách, không nằm trong liên kết."
 }

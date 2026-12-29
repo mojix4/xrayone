@@ -104,6 +104,8 @@ type Store struct {
 	renamed    map[string]string // old client name -> new (rename.go)
 	// custom subscription page templates (subtemplates.go)
 	SubTemplates []SubTemplate `json:"subTemplates,omitempty"`
+	// client-side link options per inbound tag (linkopts.go)
+	LinkOpts map[string]LinkOpt `json:"linkOpts,omitempty"`
 }
 
 type Relay struct {

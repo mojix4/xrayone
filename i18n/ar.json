@@ -705,5 +705,12 @@
  "panel.stplReset": "{n} client(s) set back to Default",
  "panel.stplDefault": "Default (global setting)",
  "panel.subTmpl": "Subscription page",
- "panel.subTmplH": "The page this client sees when opening the subscription link in a browser. Default follows the setting in Settings."
+ "panel.subTmplH": "The page this client sees when opening the subscription link in a browser. Default follows the setting in Settings.",
+ "panel.loBtn": "خيارات الرابط",
+ "panel.loHint": "إعدادات جهة العميل تُكتب في روابط واشتراكات هذا الوارد فقط. لا تتغير إعدادات الخادم. فارغ = كما كان. القيم غير الصالحة لهذا النقل تُتجاهل تلقائيًا.",
+ "panel.loFP": "بصمة TLS",
+ "panel.loMode": "وضع XHTTP",
+ "panel.loMax": "أقصى اتصالات XHTTP (xmux، 0 = الافتراضي)",
+ "panel.loKeep": "(كما كان)",
+ "panel.loCF": "منافذ HTTPS في Cloudflare: 443، 2053، 2083، 2087، 2096، 8443. أي منفذ غير 443 يحتاج Origin Rule في Cloudflare إلى المنفذ الحقيقي للوارد. تجزئة TLS إعداد في تطبيق العميل وليست جزءًا من الرابط."
 }

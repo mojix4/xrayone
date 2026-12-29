@@ -15,6 +15,7 @@ Run it as root. It installs the panel on a free random port with a secret path a
 - **Works beside Xray.** Finds the running Xray, its version, service and real config file. Inbounds made by hand or by other tools show up as they are; key order and unknown fields are kept.
 - **Changes apply live.** Adding, editing or removing an inbound or client goes through the Xray API without a restart, so other users stay connected. Other changes are checked with `xray run -test`, backed up, and rolled back if Xray does not come up.
 - **Inbounds:** quick setup presets (VLESS REALITY / TLS / Encryption, Hysteria2, Shadowsocks 2022, SOCKS, HTTP, WireGuard) or a full add/edit form, free-port check, certificates already on the server, folders.
+- **Link options** per inbound: TLS fingerprint, ALPN, XHTTP mode and xmux max connections, written into share links and subscriptions only (the server config is not touched; nothing changes until you set them). Values a transport cannot use are skipped.
 - **Hysteria2** with optional Salamander obfs: hides the QUIC fingerprint; the password goes into share links and subscriptions.
 - **Clients:** one name across many inbounds, expiry, traffic limit, start counting at first connection, monthly reset, daily usage chart, rename that keeps the subscription link.
 - **Subscriptions:** `/sub/<token>` for apps and a subscription page for browsers (usage, configs, QR codes, 15 languages). Optional extra addresses and a mirror on a middle server.
@@ -84,4 +85,5 @@ XRay One یک پنل وب سبک است که کنار هسته‌ی Xray کار 
 - تونل از طریق سرور میانی: در تب «تونل» سرور میانی بسازید، دستور نصب را روی سرور میانی اجرا کنید و بعد در اینباند گزینه‌ی «تونل» را بزنید.
 - Hysteria2 با رمز اختیاری Salamander برای پنهان کردن اثر انگشت QUIC؛ همه‌ی کلاینت‌ها باید همان رمز را داشته باشند.
 - نود ساب‌مستر: در تنظیمات کد جفت‌سازی ساب‌مستر را بگذارید و اینباندهای مجاز را تیک بزنید؛ ساب‌مستر فقط روی همان‌ها کلاینت‌های `sm-` می‌سازد.
+- گزینه‌های لینک برای هر اینباند: اثر انگشت TLS، ALPN، حالت XHTTP و حداکثر اتصال xmux؛ فقط در لینک‌ها و اشتراک‌ها نوشته می‌شود و به تنظیمات سرور دست نمی‌زند.
 - رابط کاربری فارسی هم دارد (از دکمه‌ی زبان بالای صفحه).

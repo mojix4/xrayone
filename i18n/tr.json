@@ -705,5 +705,12 @@
  "panel.stplReset": "{n} client(s) set back to Default",
  "panel.stplDefault": "Default (global setting)",
  "panel.subTmpl": "Subscription page",
- "panel.subTmplH": "The page this client sees when opening the subscription link in a browser. Default follows the setting in Settings."
+ "panel.subTmplH": "The page this client sees when opening the subscription link in a browser. Default follows the setting in Settings.",
+ "panel.loBtn": "Bağlantı seçenekleri",
+ "panel.loHint": "Yalnızca bu girişin bağlantılarına ve aboneliklerine yazılan istemci ayarları. Sunucu yapılandırması değişmez. Boş = önceki gibi. Bu aktarımda çalışmayan değerler otomatik atlanır.",
+ "panel.loFP": "TLS parmak izi",
+ "panel.loMode": "XHTTP modu",
+ "panel.loMax": "XHTTP en fazla bağlantı (xmux, 0 = varsayılan)",
+ "panel.loKeep": "(önceki gibi)",
+ "panel.loCF": "Cloudflare HTTPS portları: 443, 2053, 2083, 2087, 2096, 8443. 443 dışındaki bir port, girişin gerçek portuna bir Cloudflare Origin Rule gerektirir. TLS fragment istemci uygulamasının ayarıdır, bağlantıya girmez."
 }

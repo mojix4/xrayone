@@ -705,5 +705,12 @@
  "panel.stplReset": "{n} client(s) set back to Default",
  "panel.stplDefault": "Default (global setting)",
  "panel.subTmpl": "Subscription page",
- "panel.subTmplH": "The page this client sees when opening the subscription link in a browser. Default follows the setting in Settings."
+ "panel.subTmplH": "The page this client sees when opening the subscription link in a browser. Default follows the setting in Settings.",
+ "panel.loBtn": "လင့်ခ် ရွေးချယ်စရာများ",
+ "panel.loHint": "ဤ inbound ၏ လင့်ခ်များနှင့် subscription များတွင်သာ ရေးသားသော client ဆက်တင်များ။ ဆာဗာ ဆက်တင် မပြောင်းပါ။ အလွတ် = ယခင်အတိုင်း။ ဤ transport တွင် အလုပ်မလုပ်သော တန်ဖိုးများကို အလိုအလျောက် ကျော်သည်။",
+ "panel.loFP": "TLS fingerprint",
+ "panel.loMode": "XHTTP မုဒ်",
+ "panel.loMax": "XHTTP အများဆုံး ချိတ်ဆက်မှု (xmux, 0 = မူလ)",
+ "panel.loKeep": "(ယခင်အတိုင်း)",
+ "panel.loCF": "Cloudflare HTTPS ports: 443, 2053, 2083, 2087, 2096, 8443။ 443 မဟုတ်သော port အတွက် inbound ၏ အမှန်တကယ် port သို့ Cloudflare Origin Rule လိုသည်။ TLS fragment သည် client app ဆက်တင်ဖြစ်ပြီး လင့်ခ်တွင် မပါပါ။"
 }

@@ -705,5 +705,12 @@
  "panel.stplReset": "{n} client(s) set back to Default",
  "panel.stplDefault": "Default (global setting)",
  "panel.subTmpl": "Subscription page",
- "panel.subTmplH": "The page this client sees when opening the subscription link in a browser. Default follows the setting in Settings."
+ "panel.subTmplH": "The page this client sees when opening the subscription link in a browser. Default follows the setting in Settings.",
+ "panel.loBtn": "ናይ ሊንክ ኣማራጺታት",
+ "panel.loHint": "ኣብ ሊንክታትን ምዝገባታትን ናይዚ ኢንባውንድ ጥራይ ዝጽሓፉ ናይ ዓሚል ቅጥዕታት። ቅጥዒ ሰርቨር ኣይቕየርን። ባዶ = ከም ቀደም። ኣብዚ ትራንስፖርት ዘይሰርሑ ዋጋታት ብኣውቶማቲክ ይሕለፉ።",
+ "panel.loFP": "TLS ኣሰር ኣጻብዕ",
+ "panel.loMode": "XHTTP ኩነት",
+ "panel.loMax": "XHTTP ዝለዓለ ርክባት (xmux, 0 = ንቡር)",
+ "panel.loKeep": "(ከም ቀደም)",
+ "panel.loCF": "ናይ Cloudflare HTTPS ፖርትታት: 443, 2053, 2083, 2087, 2096, 8443። ካብ 443 ዝተፈልየ ፖርት ናብ ሓቀኛ ፖርት ኢንባውንድ ዝኸይድ Cloudflare Origin Rule የድልዮ። TLS fragment ቅጥዒ ናይ ዓሚል መተግበሪ እዩ፣ ኣብ ሊንክ ኣይኣቱን።"
 }

@@ -705,5 +705,12 @@
  "panel.stplReset": "{n} client(s) set back to Default",
  "panel.stplDefault": "Default (global setting)",
  "panel.subTmpl": "Subscription page",
- "panel.subTmplH": "The page this client sees when opening the subscription link in a browser. Default follows the setting in Settings."
+ "panel.subTmplH": "The page this client sees when opening the subscription link in a browser. Default follows the setting in Settings.",
+ "panel.loBtn": "링크 옵션",
+ "panel.loHint": "이 인바운드의 링크와 구독에만 기록되는 클라이언트 설정입니다. 서버 설정은 바뀌지 않습니다. 비움 = 이전과 같음. 이 전송에서 작동하지 않는 값은 자동으로 건너뜁니다.",
+ "panel.loFP": "TLS 지문",
+ "panel.loMode": "XHTTP 모드",
+ "panel.loMax": "XHTTP 최대 연결 (xmux, 0 = 기본값)",
+ "panel.loKeep": "(이전과 같음)",
+ "panel.loCF": "Cloudflare HTTPS 포트: 443, 2053, 2083, 2087, 2096, 8443. 443 이외의 포트는 인바운드 실제 포트로 가는 Cloudflare Origin Rule이 필요합니다. TLS 프래그먼트는 클라이언트 앱 설정이며 링크에 포함되지 않습니다."
 }
