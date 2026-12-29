@@ -385,6 +385,7 @@ func (a *App) smNodeDo(c NodeCmd, res *NodeResult) error {
 				m.Note = "SubMaster"
 			}
 		})
+		a.store.smFolderAdopt()
 		// only touch the Xray config when the inbound list really changes
 		// (SubMaster sends ensure again when just the limits move)
 		cur := map[string]bool{}
@@ -550,4 +551,33 @@ func (a *App) handleSMNodeSet(w http.ResponseWriter, r *http.Request) {
 	smNode.mu.Unlock()
 	smNodeKick()
 	a.handleSMNodeGet(w, r)
+}
+
+// ---------- folder ----------
+
+// smFolderID: the client folder SubMaster's clients go into. A fixed id, so a
+// rename keeps it; it is made again when a client needs it.
+const smFolderID = "submaster"
+
+// smFolderAdopt puts every sm- client that is in no folder into the SubMaster
+// folder. Clients the admin moved to another folder stay there.
+func (s *Store) smFolderAdopt() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var todo []*ClientMeta
+	for e, m := range s.Clients {
+		if m != nil && m.Folder == "" && validNodeEmail(e) {
+			todo = append(todo, m)
+		}
+	}
+	if len(todo) == 0 {
+		return
+	}
+	if !folderExists(s.ClFolders, smFolderID) {
+		s.ClFolders = append(s.ClFolders, Folder{ID: smFolderID, Name: "SubMaster"})
+	}
+	for _, m := range todo {
+		m.Folder = smFolderID
+	}
+	_ = s.saveLocked()
 }

@@ -13,7 +13,7 @@ import (
 	"golang.org/x/term"
 )
 
-var version = "1.3.0"
+var version = "1.3.1"
 
 func main() {
 	dir := os.Getenv("XRAY_ONE_DIR")
@@ -117,6 +117,7 @@ func serve(dir string) {
 	go app.warpWatchLoop()
 	go app.ipLimitLoop()
 	go app.sniLoop()
+	app.store.smFolderAdopt() // sm- clients made before this version
 	go app.smNodeLoop()
 	go xrayCheckLoop()
 	go pvHealHelpers() // Proton helper configs hold only their own parts
