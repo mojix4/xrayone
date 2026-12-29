@@ -31,6 +31,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -897,4 +898,104 @@ func pvUninstallCLI() {
 	}
 	_ = os.RemoveAll(pvDir)
 	fmt.Println("Proton exits removed.")
+}
+
+// pvCleanHelper keeps only a Proton helper's own parts (pv-in, pv-* outbounds,
+// pv-dns, rules to pv-*): older builds could copy the main config's tunnel
+// inbounds (xo-tunnel*, api, ...) into these files, which then took the main
+// Xray's ports. changed=false when the file was already clean.
+func pvCleanHelper(data []byte) (out []byte, changed bool, err error) {
+	var cfg map[string]any
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return nil, false, err
+	}
+	keepTag := func(v any, ok func(string) bool) bool {
+		m, _ := v.(map[string]any)
+		t, _ := m["tag"].(string)
+		return m != nil && ok(t)
+	}
+	filter := func(key string, ok func(string) bool) {
+		arr, _ := cfg[key].([]any)
+		var keep []any
+		for _, v := range arr {
+			if keepTag(v, ok) {
+				keep = append(keep, v)
+			} else {
+				changed = true
+			}
+		}
+		if arr != nil {
+			if keep == nil {
+				keep = []any{}
+			}
+			cfg[key] = keep
+		}
+	}
+	filter("inbounds", func(t string) bool { return t == "pv-in" })
+	filter("outbounds", func(t string) bool { return strings.HasPrefix(t, "pv-") })
+	if rt, _ := cfg["routing"].(map[string]any); rt != nil {
+		rules, _ := rt["rules"].([]any)
+		var keep []any
+		for _, v := range rules {
+			m, _ := v.(map[string]any)
+			ot, _ := m["outboundTag"].(string)
+			if m != nil && strings.HasPrefix(ot, "pv-") {
+				keep = append(keep, v)
+			} else {
+				changed = true
+			}
+		}
+		if rules != nil {
+			if keep == nil {
+				keep = []any{}
+			}
+			rt["rules"] = keep
+		}
+		if _, ok := rt["balancers"]; ok {
+			delete(rt, "balancers")
+			changed = true
+		}
+	}
+	for _, k := range []string{"api", "stats", "policy", "reverse", "observatory", "burstObservatory", "fakedns"} {
+		if _, ok := cfg[k]; ok {
+			delete(cfg, k)
+			changed = true
+		}
+	}
+	if !changed {
+		return data, false, nil
+	}
+	out, err = json.MarshalIndent(cfg, "", " ")
+	return out, true, err
+}
+
+// pvHealHelpers runs once at start: cleans helper configs a past build
+// polluted (see pvCleanHelper) and restarts only those helpers.
+func pvHealHelpers() {
+	files, _ := filepath.Glob(filepath.Join(pvDir, "xray-*.json"))
+	for _, f := range files {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			continue
+		}
+		out, changed, err := pvCleanHelper(data)
+		if err != nil || !changed {
+			continue
+		}
+		cc := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(f), "xray-"), ".json")
+		_ = os.MkdirAll(filepath.Join(pvDir, "bak"), 0o700)
+		_ = os.WriteFile(filepath.Join(pvDir, "bak", filepath.Base(f)+"."+time.Now().Format("20060102-150405")), data, 0o600)
+		if err := writeAtomic(f, out); err != nil {
+			log.Printf("proton %s: could not clean helper config: %v", cc, err)
+			continue
+		}
+		_ = os.Chmod(f, 0o600)
+		if o, err := run(20*time.Second, pvXrayBin(), "run", "-test", "-c", f); err != nil {
+			log.Printf("proton %s: cleaned helper config fails the test, restoring: %s", cc, tailLines(o, 3))
+			_ = writeAtomic(f, data)
+			continue
+		}
+		log.Printf("proton %s: removed foreign inbounds/outbounds from %s", cc, f)
+		_, _ = run(30*time.Second, "systemctl", "try-restart", pvUnit+cc)
+	}
 }

@@ -48,6 +48,7 @@ func NewApp(dir string) (*App, error) {
 	ipsHook = a.ipsWrite // ipsiphon parts follow the state on every config write
 	iplHook = a.iplWrite // IP limits need online stats + their blackhole
 	coreRestarted = iplPoke
+	linkExitCC = a.exitCCFor // flags in link names (exitflag.go)
 	return a, nil
 }
 

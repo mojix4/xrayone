@@ -243,6 +243,10 @@ func clientLinkAt(ib *OMap, c *OMap, host string, r Relay) string {
 	if l := asStr(c.Get("_label")); l != "" {
 		label = l // a per-country config (ipsiphon_users.go)
 	}
+	// the flag of the country this config's traffic leaves from (exitflag.go)
+	if f := linkFlag(asStr(ib.Get("tag")), email); f != "" && !hasFlagPrefix(label) {
+		label = f + " " + label
+	}
 	port := linkPort(ib)
 	addr := host
 	if r.Address != "" {

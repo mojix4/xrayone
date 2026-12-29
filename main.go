@@ -119,6 +119,8 @@ func serve(dir string) {
 	go app.sniLoop()
 	go app.smNodeLoop()
 	go xrayCheckLoop()
+	go pvHealHelpers() // Proton helper configs hold only their own parts
+	go serverCC()      // the server's country, for flags in link names
 	app.graceLater()
 	app.ddAdopt() // before any config write closes hand-opened inbounds again
 	go app.ddLoop()
