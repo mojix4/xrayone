@@ -15,6 +15,7 @@ function applyLang() {
   document.querySelectorAll("[data-t]").forEach((el) => (el.textContent = t(el.dataset.t)));
   document.querySelectorAll("[data-qm]").forEach((el) => (el.innerHTML = qm(el.dataset.qm)));
   $("#themeBtn").title = t("themeT");
+  document.querySelectorAll(".pweye").forEach((b) => { b.title = t(b.getAttribute("aria-pressed") === "true" ? "pwHide" : "pwShow"); b.setAttribute("aria-label", b.title); });
   langPickers.forEach((p) => p.set(lang, t("langT"), t("langQ")));
   render();
 }
@@ -133,6 +134,7 @@ async function boot() {
   } catch {}
   pollJob();
   loadXray().catch(() => {});
+  loadPanelVer().catch(() => {});
   checkOffer().catch(() => {});
 }
 
@@ -1364,7 +1366,7 @@ async function loadXray(now) {
     ${newer ? `<button class="btn primary small" id="xuUpd">${esc(t("xuUpd").replace("{v}", x.latest))}</button>` : ""}
     ${mids.length ? `<p class="muted small">${t("xuMid")}: ${mids.map((s) => esc(s.name) + " (" + esc(s.xrayVer) + ")").join(sep())}<br>${t("xuMidHint")}</p>` : ""}`;
   $("#xuBox").closest(".card")?.classList.toggle("hidden", !x.current);
-  document.querySelector('nav [data-view="overview"]')?.classList.toggle("badge", !!newer);
+  state.xuNewer = !!newer; updBadge();
   const u = $("#xuUpd");
   if (u) u.onclick = guard(async () => {
     u.disabled = true;
@@ -1378,6 +1380,84 @@ async function loadXray(now) {
   });
 }
 $("#xuCheck").onclick = guard(() => loadXray(true));
+const updBadge = () => document.querySelector('nav [data-view="overview"]')?.classList.toggle("badge", !!(state.xuNewer || state.puNewer));
+
+// ---------- the panel itself (panelupdate.go) ----------
+async function loadPanelVer(now) {
+  const x = await api("GET", "api/panel/version" + (now ? "?now=1" : ""));
+  state.puNewer = !!x.update; updBadge();
+  if (state.puWaiting) return; // the box shows the wait until the panel is back
+  const tag = x.update ? `<span class="pill">${t("puReady")}</span>` : x.latest ? `<span class="muted">(${t("xuOk")})</span>` : "";
+  $("#puBox").innerHTML = `<p>${t("puCur")}: <b class="mono">${esc(x.current || "?")}</b> · ${t("xuNew")}: <b class="mono">${esc(x.latest || "?")}</b> ${tag}</p>
+    ${x.err ? `<p class="err">${esc(x.err)}</p>` : ""}
+    ${x.updateErr ? `<p class="err">${esc(t("puFail"))}: ${esc(x.updateErr)}</p>` : ""}
+    ${x.update && x.notes ? `<details class="small-details"><summary>${t("puNotes")}</summary><pre class="log">${esc(x.notes)}</pre></details>` : ""}
+    ${x.update || x.updating ? `<button class="btn primary small" id="puUpd" ${x.updating ? "disabled" : ""}>${esc(x.updating ? t("puWait") : t("puUpd"))}</button>` : ""}`;
+  const u = $("#puUpd");
+  if (u && !x.updating) u.onclick = guard(async () => {
+    if (!confirm(t("puConfirm").replace("{from}", x.current).replace("{to}", x.latest))) return;
+    u.disabled = true;
+    let res;
+    try { res = await api("POST", "api/panel/update", {}); } catch (e) { u.disabled = false; throw e; }
+    waitPanelBack(x.current, res && res.restart !== false);
+  });
+}
+$("#puCheck").onclick = guard(() => loadPanelVer(true));
+
+// After "Update panel" the panel downloads the release, swaps its binary and
+// restarts. Sessions live in memory, so a 401 also means the new panel is up.
+async function waitPanelBack(old, restarts) {
+  state.puWaiting = true;
+  const box = $("#puBox");
+  const say = (msg, cls = "muted") => (box.innerHTML = `<p class="${cls}">${esc(msg)}</p>`);
+  say(t("puWait"));
+  const end = Date.now() + 3 * 60 * 1000;
+  await new Promise((r) => setTimeout(r, 2500));
+  while (Date.now() < end) {
+    try {
+      const r = await fetch("api/panel/version", { credentials: "same-origin", cache: "no-store" });
+      if (r.status === 401) { location.reload(); return; }
+      if (r.ok) {
+        const v = await r.json();
+        if (v.current && v.current !== old) { location.reload(); return; }
+        if (!v.updating && v.updateErr) { state.puWaiting = false; say(t("puFail") + ": " + v.updateErr, "err"); return; }
+        if (!v.updating && !restarts) { state.puWaiting = false; say(t("puManual")); return; }
+      }
+    } catch {} // the panel is restarting
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+  state.puWaiting = false;
+  say(t("puSlow"), "err");
+}
+
+// ---------- show / hide for every password field, also ones drawn later ----------
+const EYE = '<svg viewBox="0 0 24 24"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+const EYE_OFF = '<svg viewBox="0 0 24 24"><path d="M10.6 5.1A10 10 0 0 1 12 5c7 0 11 7 11 7a18 18 0 0 1-2.6 3.4M6.6 6.6A17.6 17.6 0 0 0 1 12s4 7 11 7a10 10 0 0 0 5.4-1.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/><path d="M1 1l22 22"/></svg>';
+function pwToggle(root) {
+  const list = root.matches?.('input[type="password"]') ? [root] : [...(root.querySelectorAll?.('input[type="password"]') || [])];
+  list.forEach((inp) => {
+    if (inp.dataset.pw) return;
+    inp.dataset.pw = "1";
+    const wrap = document.createElement("span");
+    wrap.className = "pwwrap";
+    inp.replaceWith(wrap);
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "pweye";
+    const set = (show) => {
+      inp.type = show ? "text" : "password";
+      b.innerHTML = show ? EYE_OFF : EYE;
+      b.title = t(show ? "pwHide" : "pwShow");
+      b.setAttribute("aria-label", b.title);
+      b.setAttribute("aria-pressed", String(show));
+    };
+    b.onclick = () => { set(inp.type === "password"); inp.focus(); };
+    set(false);
+    inp.form?.addEventListener("reset", () => set(false));
+    wrap.append(inp, b);
+  });
+}
+pwToggle(document);
+new MutationObserver((ms) => ms.forEach((m) => m.addedNodes.forEach((n) => n.nodeType === 1 && pwToggle(n)))).observe(document.body, { childList: true, subtree: true });
 function bkTime(n) {
   const m = /config-(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)/.exec(n);
   if (!m) return esc(n);

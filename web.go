@@ -203,6 +203,8 @@ func (a *App) Routes() http.Handler {
 	mux.HandleFunc("GET /api/config", a.api(a.handleRawConfig))
 	mux.HandleFunc("GET /api/xray/latest", a.api(a.handleXrayLatest))
 	mux.HandleFunc("POST /api/xray/update", a.api(a.handleXrayUpdate))
+	mux.HandleFunc("GET /api/panel/version", a.api(a.handlePanelVersion))
+	mux.HandleFunc("POST /api/panel/update", a.api(a.handlePanelUpdate))
 	mux.HandleFunc("GET /api/backups", a.api(func(w http.ResponseWriter, r *http.Request) { writeJSONResp(w, 200, a.cfg.Backups()) }))
 	mux.HandleFunc("POST /api/backups/restore", a.api(a.handleRestore))
 	mux.HandleFunc("POST /api/settings", a.api(a.handleSettings))
