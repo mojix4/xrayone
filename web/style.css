@@ -520,3 +520,9 @@ h2 .hq .qm::after,h3 .hq .qm::after{font-size:.8rem}
 .pickgrid label.chk span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .pickgrid label.hidden{display:none}
 .pickbox summary .pill{direction:ltr;unicode-bidi:isolate}
+/* show / hide password (app.js pwToggle) */
+.pwwrap{position:relative;display:block}
+.pwwrap input{padding-inline-end:2.4rem}
+.pweye{position:absolute;inset-inline-end:.3rem;top:50%;transform:translateY(-50%);display:flex;align-items:center;justify-content:center;border:0;background:transparent;color:var(--muted);padding:.3rem;border-radius:8px;cursor:pointer}
+.pweye:hover,.pweye:focus-visible{color:var(--ink)}
+.pweye svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}

@@ -517,8 +517,19 @@ func coreInstallCLI(v string) {
 	fmt.Println("Xray is ready:", DetectCore().Version)
 }
 
-// selfUpdate downloads the latest release, checks its SHA256 and swaps the binary.
+// selfUpdate downloads the latest release, checks its SHA256, swaps the
+// binary and restarts the panel (the CLI's "xray-one update" and menu 9).
 func selfUpdate() error {
+	if err := selfUpdateInstall(); err != nil {
+		return err
+	}
+	restartPanel()
+	return nil
+}
+
+// selfUpdateInstall: selfUpdate without the restart, so the web panel can
+// answer first and restart itself afterwards (panelupdate.go).
+func selfUpdateInstall() error {
 	arch := runtime.GOARCH
 	name := "xray-one-linux-" + arch
 	base := "https://github.com/" + repo + "/releases/latest/download/"
@@ -561,7 +572,6 @@ func selfUpdate() error {
 	}
 	out, _ := run(5*time.Second, exe, "version")
 	fmt.Println("Installed:", out)
-	restartPanel()
 	return nil
 }
 
